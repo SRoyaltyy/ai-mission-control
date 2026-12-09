@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Mission Control — Multi-Agent Workspace</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand">
+        <h1>AI Mission Control</h1>
+        <span id="connBadge" class="badge warn">Demo Mode</span>
+      </div>
+      <div class="actions">
+        <button id="btnNewGoal" class="primary">+ Set Goal</button>
+        <button id="btnPauseResume">Pause</button>
+        <a id="btnOpenSheet" class="btn" href="https://docs.google.com/spreadsheets/d/1rCSBt3ZbdNnnKY7EXey5pRSdePS6OMULVuf03ftzslc/edit" target="_blank" rel="noopener">Google Sheet</a>
+        <button id="btnResync">Sync Sheet</button>
+        <button id="btnExportCsv">Export CSV</button>
+        <button id="btnSettings">Connect Worker</button>
+      </div>
+    </header>
+
+    <section id="fleetGrid" class="fleet-grid" aria-label="AI Agent Fleet"></section>
+
+    <section class="hero">
+      <div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <span id="goalStatusBadge" class="badge accent">Idle</span>
+          <span id="goalMeta" class="muted"></span>
+        </div>
+        <h2 id="goalTitle">No active goal yet</h2>
+        <p id="goalObjective" class="muted"></p>
+        <p id="planSummary" class="muted" style="margin-top:8px;"></p>
+        <div class="actions" style="margin-top:12px;">
+          <button id="btnEditGoal" class="small">Edit Goal</button>
+          <button id="btnAddTask" class="small">+ Add Subtask</button>
+          <button id="btnReplan" class="small">Re-plan DAG</button>
+          <button id="btnRefresh" class="small">Refresh Now</button>
+        </div>
+      </div>
+
+      <div class="progress-box">
+        <div class="ring-wrap">
+          <svg viewBox="0 0 124 124">
+            <circle cx="62" cy="62" r="52" stroke="#1e293b" stroke-width="10" fill="none"></circle>
+            <circle id="progressArc" cx="62" cy="62" r="52" stroke="#38bdf8" stroke-width="10" fill="none"
+              stroke-linecap="round" stroke-dasharray="326.7" stroke-dashoffset="326.7"></circle>
+          </svg>
+          <div class="ring-label">
+            <span id="progressPct" class="ring-pct">0%</span>
+            <span id="progressCount" class="ring-sub">0 / 0 tasks</span>
+          </div>
+        </div>
+        <div id="progressBreakdown" class="muted" style="font-size:0.75rem; margin-top:8px; text-align:center;"></div>
+      </div>
+    </section>
+
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="dag">Prerequisite DAG</button>
+      <button class="tab-btn" data-tab="blackboard">Shared Blackboard &amp; Messages</button>
+      <button class="tab-btn" data-tab="deliverable">Final Deliverable</button>
+      <button class="tab-btn" data-tab="logs">Activity Logs</button>
+    </nav>
+
+    <main>
+      <section id="tab-dag" class="tab-panel">
+        <div id="dagLayers" class="dag-layers"></div>
+      </section>
+
+      <section id="tab-blackboard" class="tab-panel" style="display:none;">
+        <div class="split-grid">
+          <div class="card">
+            <h3 style="margin-top:0;">Cross-Agent Messages</h3>
+            <div style="display:flex; gap:8px; margin-bottom:10px;">
+              <select id="msgTarget" style="max-width:140px;">
+                <option value="all">@all</option>
+                <option value="chatgpt">@chatgpt</option>
+                <option value="venice">@venice</option>
+                <option value="kimi">@kimi</option>
+                <option value="gemini">@gemini</option>
+                <option value="grok">@grok</option>
+              </select>
+              <input id="msgInput" placeholder="Post a directive or tip to the AI team..." />
+              <button id="btnSendMsg" class="primary small">Send</button>
+            </div>
+            <div id="msgList"></div>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0;">Shared Workspace Facts</h3>
+            <div id="factList"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-deliverable" class="tab-panel" style="display:none;">
+        <div class="card">
+          <h3 style="margin-top:0;">Final Synthesized Output</h3>
+          <div id="finalDeliverable" class="pre-box">Waiting for all DAG tasks to complete...</div>
+        </div>
+      </section>
+
+      <section id="tab-logs" class="tab-panel" style="display:none;">
+        <div class="card">
+          <h3 style="margin-top:0;">Hub Activity Log</h3>
+          <div id="logList"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Goal Modal -->
+  <div id="goalModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="goalModalTitle">Set New Goal</h3>
+        <button class="small" data-close="goalModal">Close</button>
+      </div>
+      <label for="fTitle">Goal Title</label>
+      <input id="fTitle" placeholder="e.g. Evaluate AI Power Grid Bottlenecks for Q1" />
+      <label for="fObjective">Detailed Goal / Objective</label>
+      <textarea id="fObjective" placeholder="Describe the goal clearly. The Lead Planner will decompose it into prerequisite subtasks and assign each AI specialist..."></textarea>
+      <label for="fContext">Optional Constraints / Output Format Hints</label>
+      <textarea id="fContext" style="min-height:64px;" placeholder="e.g. Focus on verifiable financial metrics, include bull & bear cases, output structured rows for Google Sheets"></textarea>
+      <div class="split-grid">
+        <div>
+          <label for="fPlanner">Lead DAG Planner</label>
+          <select id="fPlanner">
+            <option value="chatgpt">ChatGPT (GPT-6.2)</option>
+            <option value="kimi">Kimi</option>
+            <option value="gemini">Google AI Pro (Gemini)</option>
+            <option value="venice">Venice AI</option>
+            <option value="grok">Grok</option>
+          </select>
+        </div>
+        <div>
+          <label for="fRouting">Routing Policy</label>
+          <select id="fRouting">
+            <option value="auto_fallback">Auto-Fallback (if assigned AI is offline)</option>
+            <option value="strict">Strict (wait for exact assigned AI)</option>
+          </select>
+        </div>
+      </div>
+      <label for="fSheetUrl">Google Sheet URL</label>
+      <input id="fSheetUrl" value="https://docs.google.com/spreadsheets/d/1rCSBt3ZbdNnnKY7EXey5pRSdePS6OMULVuf03ftzslc/edit" />
+      <div class="actions" style="margin-top:14px; justify-content:flex-end;">
+        <button data-close="goalModal">Cancel</button>
+        <button id="btnSaveGoal" class="primary">Launch Goal</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Task Inspector / Editor Modal -->
+  <div id="taskModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="taskModalTitle">Task Details</h3>
+        <button class="small" data-close="taskModal">Close</button>
+      </div>
+      <div id="taskInspectorBody"></div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Connect Cloudflare Worker</h3>
+        <button class="small" data-close="settingsModal">Close</button>
+      </div>
+      <p class="muted">Saved locally in your browser only (never committed to GitHub).</p>
+      <label for="sWorkerUrl">Cloudflare Worker URL</label>
+      <input id="sWorkerUrl" placeholder="https://ai-mission-control.your-subdomain.workers.dev" />
+      <label for="sToken">Admin Token (ADMIN_TOKEN secret)</label>
+      <input id="sToken" type="password" placeholder="Paste your secret passphrase" />
+      <div class="actions" style="margin-top:14px; justify-content:space-between;">
+        <button id="btnClearSettings" class="danger small">Switch to Demo Mode</button>
+        <button id="btnSaveSettings" class="primary">Save &amp; Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

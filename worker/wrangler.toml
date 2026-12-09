@@ -1,0 +1,18 @@
+name = "ai-mission-control"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# Create a free KV namespace in Cloudflare Dashboard (Storage & Databases -> KV)
+# and bind it as MISSION_KV.
+[[kv_namespaces]]
+binding = "MISSION_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+[vars]
+DEFAULT_SHEET_URL = "https://docs.google.com/spreadsheets/d/1rCSBt3ZbdNnnKY7EXey5pRSdePS6OMULVuf03ftzslc/edit"
+
+# Required Secret (Cloudflare Dashboard -> Worker -> Settings -> Variables and Secrets):
+#   ADMIN_TOKEN           - secret passphrase used by .io dashboard & Tampermonkey runner
+# Optional Secrets (for live Google Sheets push):
+#   SHEETS_WEBHOOK_URL    - Google Apps Script Web App URL
+#   SHEETS_WEBHOOK_SECRET - matching secret set in Apps Script Properties

@@ -1,0 +1,19 @@
+services:
+  chromium-fleet:
+    image: lscr.io/linuxserver/chromium:latest
+    container_name: ai-mission-chromium
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Hong_Kong
+      - CHROME_CLI=https://chatgpt.com https://venice.ai/chat https://www.kimi.com https://gemini.google.com/app https://grok.com
+    volumes:
+      # Persistent browser profile keeps all 5 logins + Tampermonkey settings across reboots
+      - ./chromium-profile:/config
+    ports:
+      # Bind to localhost only! Access safely over Tailscale or SSH tunnel (never expose port 3000 to public internet)
+      - "127.0.0.1:3000:3000"
+    shm_size: "2gb"
+    restart: unless-stopped

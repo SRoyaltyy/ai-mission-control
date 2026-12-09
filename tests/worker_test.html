@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>AI Mission Control — Worker V8 Self-Test</title>
+</head>
+<body style="font-family:monospace;background:#0b1120;color:#e2e8f0;padding:20px;">
+  <h2>Worker V8 End-to-End Test Runner</h2>
+  <pre id="out">Running...</pre>
+  <script type="module">
+    import worker from '../worker/dist/worker.js';
+
+    const logs = [];
+    let failed = 0;
+    const assert = (cond, msg) => {
+      if (cond) logs.push('[PASS] ' + msg);
+      else { failed++; logs.push('[FAIL] ' + msg); }
+    };
+
+    // Mock KV + Mock Google Sheets webhook fetch
+    const kvStore = new Map();
+    const sheetEvents = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts) => {
+      if (String(url).startsWith('https://mock-sheets.local')) {
+        sheetEvents.push(JSON.parse(opts.body));
+        return new Response(JSON.stringify({ ok: true, rows_written: 1 }), { status: 200 });
+      }
+      return origFetch(url, opts);
+    };
+
+    const env = {
+      ADMIN_TOKEN: 'test-secret-123',
+      SHEETS_WEBHOOK_URL: 'https://mock-sheets.local/exec',
+      SHEETS_WEBHOOK_SECRET: 'sheet-sec',
+      DEFAULT_SHEET_URL: 'https://docs.google.com/spreadsheets/d/1rCSBt3ZbdNnnKY7EXey5pRSdePS6OMULVuf03ftzslc/edit',
+      MISSION_KV: {
+        async get(k, type) {
+          const v = kvStore.get(k);
+          if (v === undefined) return null;
+          return type === 'json' ? JSON.parse(v) : v;
+        },
+        async put(k, v) { kvStore.set(k, v); },
+      },
+    };
+
+    async function call(method, path, body, token = 'test-secret-123') {
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const req = new Request(`https://worker.test${path}`, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const res = await worker.fetch(req, env);
+      const data = await res.json();
+      return { status: res.status, data };
+    }
+
+    try {
+      // 1. Health & Auth
+      const h = await call('GET', '/api/health', null, null);
+      assert(h.status === 200 && h.data.ok && h.data.agents.length === 5, 'Health endpoint lists all 5 agents');
+      const unauth = await call('GET', '/api/state', null, 'wrong-token');
+      assert(unauth.status === 401, 'Rejects invalid Bearer token with 401');
+
+      // 2. Heartbeat & KV Free-Tier Throttling
+      const hb1 = await call('POST', '/api/runner/heartbeat', { agent: 'chatgpt', status: 'online', message: 'Ready' });
+      const hb2 = await call('POST', '/api/runner/heartbeat', { agent: 'chatgpt', status: 'online', message: 'Ready' });
+      assert(hb1.data.persisted === true && hb2.data.throttled === true, 'Heartbeat persists first write and throttles rapid duplicates');
+      const hb3 = await call('POST', '/api/runner/heartbeat', { agent: 'venice', status: 'online', message: 'Ready' });
+      const hb4 = await call('POST', '/api/runner/heartbeat', { agent: 'grok', status: 'online', message: 'Ready' });
+      assert(hb3.data.persisted && hb4.data.persisted, 'Venice and Grok heartbeats registered');
+
+      // 3. Create Goal
+      const g = await call('POST', '/api/goal', {
+        title: 'Evaluate Grid Bottlenecks',
+        objective: 'Build full thesis with prerequisites and red-team critique.',
+        planner_agent: 'chatgpt',
+      });
+      assert(g.status === 200 && g.data.mission.status === 'planning', 'Goal created in planning phase');
+
+      // 4. Planning turn + Cycle Rejection
+      const planTurn = await call('GET', '/api/runner/next?agent=chatgpt');
+      assert(planTurn.data.action === 'prompt' && planTurn.data.turn_type === 'plan', 'ChatGPT receives DAG planning prompt');
+
+      const badCycle = await call('POST', '/api/runner/submit', {
+        agent: 'chatgpt', turn_type: 'plan', task_id: '__PLAN__',
+        raw_response: '<MISSION_JSON>{"plan_summary":"bad","tasks":[{"id":"A","title":"A","description":"d","depends_on":["B"]},{"id":"B","title":"B","description":"d","depends_on":["A"]}]}</MISSION_JSON>',
+      });
+      assert(badCycle.data.ok === false && /cycle/i.test(badCycle.data.error), 'DAG validator rejects circular dependencies');
+
+      // 5. Valid Prerequisite DAG (D -> B & C -> Final)
+      const validPlan = await call('POST', '/api/runner/submit', {
+        agent: 'chatgpt', turn_type: 'plan', task_id: '__PLAN__',
+        raw_response: 'Here is the plan:\n<MISSION_JSON>' + JSON.stringify({
+          plan_summary: 'Grok scans catalysts (T1), then Venice red-teams (T2) in parallel with ChatGPT synthesis prep (T3), ending at Final (T4).',
+          tasks: [
+            { id: 'T1', title: 'Catalyst scan', description: 'Scan X', depends_on: [], assigned_agent: 'grok', weight: 2 },
+            { id: 'T2', title: 'Red-team critique', description: 'Attack thesis', depends_on: ['T1'], assigned_agent: 'venice', weight: 3 },
+            { id: 'T3', title: 'Final synthesis', description: 'Combine all', depends_on: ['T2'], assigned_agent: 'chatgpt', weight: 5 },
+          ],
+        }) + '</MISSION_JSON>',
+      });
+      assert(validPlan.data.ok === true && validPlan.data.status === 'executing' && validPlan.data.tasks === 3, 'Valid 3-layer DAG accepted and transitions to executing');
+
+      // 6. Verify prerequisite blocking (Venice cannot run T2 before Grok finishes T1)
+      const veniceEarly = await call('GET', '/api/runner/next?agent=venice');
+      assert(veniceEarly.data.action === 'wait', 'Venice waits while prerequisite T1 is incomplete');
+
+      // 7. Grok executes T1 and posts shared fact + handoff message to @venice
+      const grokTurn = await call('GET', '/api/runner/next?agent=grok');
+      assert(grokTurn.data.action === 'prompt' && grokTurn.data.task_id === 'T1', 'Grok leases root prerequisite T1');
+
+      const grokSubmit = await call('POST', '/api/runner/submit', {
+        agent: 'grok', task_id: 'T1',
+        raw_response: '<MISSION_JSON>' + JSON.stringify({
+          status: 'done',
+          summary: 'Found 3 transformer shortage catalysts.',
+          key_findings: ['Lead times hit 24 months'],
+          data_rows: [{ entity: 'HV Transformers', category: 'Grid', metric: 'Lead Time', value: '24m', notes: 'US utilities', source: 'X' }],
+          shared_facts: [{ fact: 'US HV transformer lead times average 24 months.', confidence: 90 }],
+          handoff_messages: [{ to_agent: 'venice', type: 'handoff', message: 'Check if Chinese imports break the 24m bottleneck.' }],
+          confidence: 88,
+          sources: ['X'],
+          detailed_markdown: '# T1 Report',
+        }) + '</MISSION_JSON>',
+      });
+      assert(grokSubmit.data.ok && grokSubmit.data.progress.weighted_percent === 20, 'T1 done updates weighted progress to 20% (2/10)');
+
+      // 8. Venice now receives T2 with Grok's prerequisite output AND @venice handoff message!
+      const veniceTurn = await call('GET', '/api/runner/next?agent=venice');
+      assert(veniceTurn.data.action === 'prompt' && veniceTurn.data.task_id === 'T2', 'Venice automatically unlocked for T2 after T1 finished');
+      assert(veniceTurn.data.prompt.includes('24 months') && veniceTurn.data.prompt.includes('Chinese imports'), 'Prompt injects Grok prerequisite output, blackboard fact, and @venice handoff message');
+
+      // 9. Venice completes T2 -> ChatGPT completes T3 -> 100% Completed + Sheets webhook fired!
+      await call('POST', '/api/runner/submit', {
+        agent: 'venice', task_id: 'T2',
+        raw_response: '<MISSION_JSON>{"status":"done","summary":"Import tariffs block Chinese relief.","key_findings":["Tariffs hold"],"confidence":84,"detailed_markdown":"# Red team"}</MISSION_JSON>',
+      });
+      const gptTurn = await call('GET', '/api/runner/next?agent=chatgpt');
+      assert(gptTurn.data.action === 'prompt' && gptTurn.data.task_id === 'T3', 'ChatGPT unlocked for Final Synthesis T3');
+      const gptDone = await call('POST', '/api/runner/submit', {
+        agent: 'chatgpt', task_id: 'T3',
+        raw_response: '<MISSION_JSON>{"status":"done","summary":"Final thesis verified.","key_findings":["Buy grid bottlenecks"],"confidence":91,"detailed_markdown":"# Final Grid Thesis"}</MISSION_JSON>',
+      });
+      assert(gptDone.data.goal_status === 'completed' && gptDone.data.progress.weighted_percent === 100, 'Goal reaches 100% and marks completed');
+      assert(sheetEvents.length >= 4, `Google Sheets webhook received ${sheetEvents.length} live sync events`);
+
+      // 10. CSV Export check
+      const st = await call('GET', '/api/state');
+      assert(st.data.mission.blackboard.facts.length === 1 && st.data.mission.blackboard.messages.length === 1, 'Blackboard retained cross-agent facts and messages');
+    } catch (err) {
+      failed++;
+      logs.push('[ERROR] ' + String(err && err.stack ? err.stack : err));
+    }
+
+    const summary = failed === 0 ? `ALL_TESTS_PASSED (${logs.length} assertions)` : `TESTS_FAILED (${failed} failures)`;
+    document.getElementById('out').textContent = logs.join('\n') + '\n\n' + summary;
+    document.title = summary;
+  </script>
+</body>
+</html>
