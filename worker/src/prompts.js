@@ -141,6 +141,22 @@ export function buildExecutionPrompt(mission, task, agentId) {
   ].filter(Boolean).join('\n');
 }
 
+function repairJsonString(str) {
+  // Escape literal unescaped newlines/tabs inside double-quoted JSON strings & strip trailing commas
+  let out = '', inStr = false, esc = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (esc) { out += ch; esc = false; continue; }
+    if (ch === '\\' && inStr) { out += ch; esc = true; continue; }
+    if (ch === '"') { inStr = !inStr; out += ch; continue; }
+    if (inStr && ch === '\n') { out += '\\n'; continue; }
+    if (inStr && ch === '\r') { continue; }
+    if (inStr && ch === '\t') { out += '\\t'; continue; }
+    out += ch;
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
 export function extractJsonPayload(rawText) {
   const text = String(rawText || '').trim();
   if (!text) return { ok: false, error: 'Empty response from agent.' };
@@ -171,13 +187,15 @@ export function extractJsonPayload(rawText) {
 
   for (const cand of candidates) {
     const cleaned = cand.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
-    try {
-      const parsed = JSON.parse(cleaned);
-      if (parsed && typeof parsed === 'object') {
-        return { ok: true, data: parsed };
+    for (const attempt of [cleaned, repairJsonString(cleaned)]) {
+      try {
+        const parsed = JSON.parse(attempt);
+        if (parsed && typeof parsed === 'object') {
+          return { ok: true, data: parsed };
+        }
+      } catch (_) {
+        // try next candidate
       }
-    } catch (_) {
-      // try next candidate
     }
   }
 

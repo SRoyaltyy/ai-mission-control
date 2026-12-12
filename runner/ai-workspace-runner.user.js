@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Mission Control — 5-Agent Workspace Runner
 // @namespace    https://sroyaltyy.github.io/ai-mission-control/
-// @version      1.1.2
+// @version      1.2.0
 // @description  Connects Venice AI, ChatGPT, Kimi, Google Gemini, and Grok web tabs into one shared DAG workspace backed by your Cloudflare Worker.
 // @match        https://venice.ai/*
 // @match        https://chatgpt.com/*
@@ -52,7 +52,7 @@
     gemini: {
       match: (h) => h.includes('gemini.google.com'),
       newChatUrl: 'https://gemini.google.com/app',
-      input: ['rich-textarea div[contenteditable="true"]', 'div.ql-editor[contenteditable="true"]', 'div[role="textbox"][contenteditable="true"]'],
+      input: ['rich-textarea div[contenteditable="true"]', 'rich-textarea .ql-editor', 'div.ql-editor[contenteditable="true"]', 'div[role="textbox"][contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[aria-label*="prompt" i]'],
       send: ['button[aria-label*="Send" i]', 'button.send-button', 'button[mattooltip*="Send" i]'],
       stop: ['button[aria-label*="Stop" i]', 'button[mattooltip*="Stop" i]'],
       reply: ['model-response .markdown', 'message-content .markdown', 'model-response'],
@@ -236,6 +236,16 @@
     }
   }
 
+  async function waitForFirst(key, timeoutMs = 25000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const el = queryFirst(key);
+      if (el) return el;
+      await sleep(500);
+    }
+    return null;
+  }
+
   async function runTurn(turn) {
     setHudStatus(`Running ${turn.task_id}...`);
     await sendHeartbeat('working', `Working on ${turn.task_id}`);
@@ -249,11 +259,21 @@
     }
     sessionStorage.removeItem('aimc_fresh_done');
 
-    const inputEl = queryFirst('input');
+    // Self-repair: wait up to 25s for slow SPA input boxes (e.g., gemini.google.com Angular mount)
+    const inputEl = await waitForFirst('input', 25000);
     if (!inputEl) {
-      await sendHeartbeat('dom_error', 'Input box not found — check DOM selectors');
-      throw new Error('Input box not found. Click "Test DOM" in HUD to set override.');
+      await sendHeartbeat('dom_error', 'Input box not found — auto-healing tab');
+      const heals = Number(sessionStorage.getItem('aimc_heal_count') || '0');
+      if (heals < 3) {
+        sessionStorage.setItem('aimc_heal_count', String(heals + 1));
+        setHudStatus(`Self-healing tab (${heals + 1}/3)...`);
+        await sleep(1500);
+        location.href = typeof ADAPTER.newChatUrl === 'function' ? ADAPTER.newChatUrl() : ADAPTER.newChatUrl;
+        return;
+      }
+      throw new Error('Input box not found after 3 self-heal reloads. Click "Test DOM" in HUD.');
     }
+    sessionStorage.removeItem('aimc_heal_count');
 
     const prevCount = countReplies();
     await setInputValue(inputEl, turn.prompt);

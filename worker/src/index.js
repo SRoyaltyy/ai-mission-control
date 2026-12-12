@@ -343,21 +343,43 @@ export default {
         const agentId = String(body.agent || '').toLowerCase();
         if (!AGENT_REGISTRY[agentId]) return json({ ok: false, error: 'Unknown agent.' }, 400);
 
-        const { agents } = await loadState(env);
+        const { mission, agents } = await loadState(env);
         const a = agents[agentId];
         const nextStatus = String(body.status || 'online');
         const nextMsg = String(body.message || '').slice(0, 200);
         const now = Date.now();
         const lastKv = a.last_kv_heartbeat_at ? Date.parse(a.last_kv_heartbeat_at) : 0;
         const statusChanged = a.status !== nextStatus || (nextStatus !== 'online' && a.status_message !== nextMsg);
+        const isUnhealthy = ['dom_error', 'needs_login', 'rate_limited', 'offline'].includes(nextStatus);
 
-        if (statusChanged || !lastKv || (now - lastKv) >= HEARTBEAT_KV_THROTTLE_MS) {
+        // Self-repair: immediately release planning/task locks when an agent reports an error so auto_fallback acts in seconds!
+        let releasedLock = false;
+        if (isUnhealthy && mission && mission.id) {
+          if (mission.status === 'planning' && mission.plan_in_progress_by === agentId) {
+            mission.plan_in_progress_by = null;
+            mission.plan_started_at = null;
+            addLog(mission, 'warn', `Auto-released __PLAN__ lock from @${agentId} (${nextStatus}) for instant fallback.`, agentId);
+            releasedLock = true;
+          }
+          for (const t of (mission.tasks || [])) {
+            if (t.status === 'in_progress' && (t.assigned_agent === agentId || t.leased_to === agentId)) {
+              t.status = 'pending';
+              t.started_at = null;
+              t.last_error = `Auto-released on @${agentId} ${nextStatus}`;
+              addLog(mission, 'warn', `Auto-released [${t.id}] from @${agentId} (${nextStatus}) for instant fallback.`, agentId);
+              releasedLock = true;
+            }
+          }
+          if (releasedLock) await saveMission(env, mission);
+        }
+
+        if (statusChanged || isUnhealthy || !lastKv || (now - lastKv) >= HEARTBEAT_KV_THROTTLE_MS) {
           a.status = nextStatus;
           a.status_message = nextMsg || (nextStatus === 'online' ? 'Ready' : nextStatus);
           a.last_seen_at = new Date(now).toISOString();
           a.last_kv_heartbeat_at = a.last_seen_at;
           await saveAgents(env, agents);
-          return json({ ok: true, persisted: true, agent: a });
+          return json({ ok: true, persisted: true, released_lock: releasedLock, agent: a });
         }
         return json({ ok: true, persisted: false, throttled: true });
       }
