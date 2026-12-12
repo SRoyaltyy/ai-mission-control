@@ -1,5 +1,6 @@
-// AI Mission Control — .io Dashboard Client (zero-dependency vanilla JS)
+// AI Mission Control — Live WhatsApp-Style Multi-Agent Dashboard (v2.0.0)
 
+const UI_VERSION = '2.0.0';
 const STORE_URL = 'aimc_worker_url';
 const STORE_TOKEN = 'aimc_admin_token';
 const DEFAULT_SHEET = 'https://docs.google.com/spreadsheets/d/1rCSBt3ZbdNnnKY7EXey5pRSdePS6OMULVuf03ftzslc/edit';
@@ -16,63 +17,55 @@ const AGENT_COLORS = {
 
 const DEMO_STATE = {
   demo: true,
+  worker_version: UI_VERSION,
   sheets_configured: false,
   fleet: [
-    { id: 'chatgpt', name: 'ChatGPT (GPT-6.2)', role: 'Lead Planner & Synthesizer', color: '#10a37f', enabled: true, status: 'online', is_online: true, status_message: 'Ready', turns_last_hour: 3, max_turns_per_hour: 14, last_seen_at: new Date().toISOString() },
-    { id: 'venice', name: 'Venice AI', role: 'Red-Team & Uncensored Analyst', color: '#a855f7', enabled: true, status: 'working', is_online: true, status_message: 'Working on T4', turns_last_hour: 4, max_turns_per_hour: 18, last_seen_at: new Date().toISOString() },
-    { id: 'kimi', name: 'Kimi', role: 'Deep Context & Research Analyst', color: '#3b82f6', enabled: true, status: 'online', is_online: true, status_message: 'Cooldown 118s', turns_last_hour: 2, max_turns_per_hour: 15, last_seen_at: new Date().toISOString() },
-    { id: 'gemini', name: 'Google AI Pro (Gemini)', role: 'Broad Researcher & Cross-Checker', color: '#f59e0b', enabled: true, status: 'online', is_online: true, status_message: 'Ready', turns_last_hour: 2, max_turns_per_hour: 15, last_seen_at: new Date().toISOString() },
-    { id: 'grok', name: 'Grok', role: 'Real-Time Pulse & Catalyst Scout', color: '#ef4444', enabled: true, status: 'online', is_online: true, status_message: 'Ready', turns_last_hour: 3, max_turns_per_hour: 15, last_seen_at: new Date().toISOString() },
+    { id: 'chatgpt', name: 'ChatGPT (GPT-6.2)', role: 'Lead Planner & Synthesizer', color: '#10a37f', enabled: true, status: 'online', is_online: true, runner_version: UI_VERSION, status_message: 'Ready', turns_last_hour: 3, max_turns_per_hour: 20, last_seen_at: new Date().toISOString() },
+    { id: 'venice', name: 'Venice AI', role: 'Red-Team & Uncensored Analyst', color: '#a855f7', enabled: true, status: 'working', is_online: true, runner_version: UI_VERSION, status_message: 'Debating R2_2', turns_last_hour: 4, max_turns_per_hour: 22, last_seen_at: new Date().toISOString() },
+    { id: 'kimi', name: 'Kimi', role: 'Deep Context & Research Analyst', color: '#3b82f6', enabled: true, status: 'online', is_online: true, runner_version: UI_VERSION, status_message: 'Ready', turns_last_hour: 2, max_turns_per_hour: 20, last_seen_at: new Date().toISOString() },
+    { id: 'gemini', name: 'Google AI Pro (Gemini)', role: 'Broad Researcher & Cross-Checker', color: '#f59e0b', enabled: true, status: 'online', is_online: true, runner_version: UI_VERSION, status_message: 'Ready', turns_last_hour: 2, max_turns_per_hour: 20, last_seen_at: new Date().toISOString() },
+    { id: 'grok', name: 'Grok', role: 'Real-Time Pulse & Catalyst Scout', color: '#ef4444', enabled: true, status: 'online', is_online: true, runner_version: UI_VERSION, status_message: 'Ready', turns_last_hour: 3, max_turns_per_hour: 20, last_seen_at: new Date().toISOString() },
   ],
   mission: {
     id: 'demo-goal-001',
-    title: 'Demo: Multi-AI Supply Chain & Catalyst Research Pipeline',
-    objective: 'Connect your Cloudflare Worker via "Connect Worker" to run real 24/7 goals across ChatGPT, Venice, Kimi, Gemini, and Grok. This demo shows how prerequisite DAG tasks hand off findings across agents.',
-    context: 'Output structured comparison rows to Google Sheets.',
+    title: 'Demo: Live WhatsApp-Style Multi-AI Brainstorm Room',
+    objective: 'Connect your Cloudflare Worker via "Connect Worker" to watch ChatGPT, Venice, Kimi, Gemini, and Grok debate ideas live and translate every turn into ELI5.',
+    context: 'Output structured comparison rows + 5-part ELI5 summary.',
+    mode: 'group_chat',
     status: 'executing',
-    planner_agent: 'chatgpt',
+    planner_agent: 'kimi',
     routing_policy: 'auto_fallback',
+    pacing_preset: 'balanced',
     sheet_url: DEFAULT_SHEET,
-    plan_summary: 'Grok and Gemini gather live catalysts and baseline filings in parallel (Layer 0) -> Kimi synthesizes long-context supply-chain bottlenecks (Layer 1) -> Venice red-teams every assumption (Layer 2) -> ChatGPT writes the final decision table (Layer 3).',
+    plan_summary: '4-round Live Group Discussion: Alignment Lock (R0) → Parallel Proposals (R1) → Live Peer Debate (R2) → Final ELI5 Blueprint (R3).',
     progress: { percent: 60, weighted_percent: 58, done: 3, total: 5, ready: 0, blocked: 1, in_progress: 1, failed: 0 },
+    consensus_brief: {
+      agreed: [
+        'Every company card must stay compact (< 5 KB) and cite exact SEC filing paragraphs.',
+        'Pure-play revenue exposure (>= 40%) beats mega-cap conglomerates (< 15% slice).',
+      ],
+      open_debates: [
+        'Should we add a dedicated shelf-offering / dilution trap score for small-cap biotechs?',
+      ],
+    },
     tasks: [
-      {
-        id: 'T1', layer: 0, title: 'Live X/news catalyst & sentiment scan', description: 'Scan breaking catalysts and sentiment shifts.',
-        depends_on: [], assigned_agent: 'grok', completed_by: 'grok', deliverable_type: 'research', weight: 2, status: 'done',
-        output: { summary: 'Identified 4 near-term catalysts and retail crowding risk.', key_findings: ['Catalyst A scheduled next month', 'Positioning heavily skewed bullish'], risks_or_gaps: ['Unverified rumor on supplier delay'], confidence: 82, sources: ['X live feed'] },
-      },
-      {
-        id: 'T2', layer: 0, title: 'Baseline financials & peer mapping', description: 'Compile revenue exposure, margins, and pure-play peers.',
-        depends_on: [], assigned_agent: 'gemini', completed_by: 'gemini', deliverable_type: 'table', weight: 2, status: 'done',
-        output: { summary: 'Mapped 6 pure-play companies with margin and backlog benchmarks.', key_findings: ['Top 2 hold 64% segment share'], risks_or_gaps: ['Private competitors lack filings'], confidence: 88, sources: ['10-K filings'] },
-      },
-      {
-        id: 'T3', layer: 1, title: 'Deep supply-chain bottleneck synthesis', description: 'Cross-reference T1 catalysts with T2 filings to pinpoint constraints.',
-        depends_on: ['T1', 'T2'], assigned_agent: 'kimi', completed_by: 'kimi', deliverable_type: 'synthesis', weight: 3, status: 'done',
-        output: { summary: 'Lead times on key components remain 18–24 months despite capex announcements.', key_findings: ['Bottleneck sits at Tier-2 packaging'], risks_or_gaps: ['Double-ordering risk in H2'], confidence: 86, sources: ['T1 + T2 synthesis'] },
-      },
-      {
-        id: 'T4', layer: 2, title: 'Ruthless contrarian & pre-mortem critique', description: 'Attack T3 thesis, expose consensus blind spots and short case.',
-        depends_on: ['T3'], assigned_agent: 'venice', deliverable_type: 'critique', weight: 2, status: 'in_progress',
-      },
-      {
-        id: 'T5', layer: 3, title: 'Final ranked dossier & Google Sheets matrix', description: 'Combine T3 synthesis and T4 red-team into actionable final scorecard.',
-        depends_on: ['T3', 'T4'], assigned_agent: 'chatgpt', deliverable_type: 'final_report', weight: 3, status: 'pending',
-      },
+      { id: 'R0_ALIGN', layer: 0, title: 'Lock shared goal scope & ELI5 framing', description: 'Define scope and terms.', depends_on: [], assigned_agent: 'kimi', completed_by: 'kimi', deliverable_type: 'alignment', weight: 2, status: 'done', output: { eli5_takeaway: 'Before building a LEGO castle together, everyone agrees we are building a castle, not a spaceship.', summary: 'Locked 7-field company card scope and pure-play threshold.' } },
+      { id: 'R1_1', layer: 1, title: 'Grok: Catalyst & narrative mapping', description: 'Map live catalysts to causal roles.', depends_on: ['R0_ALIGN'], assigned_agent: 'grok', completed_by: 'grok', deliverable_type: 'proposal', weight: 3, status: 'done', output: { eli5_takeaway: 'During a gold rush, sell shovels (NVDA) instead of guessing which miner strikes gold.', summary: 'Mapped Arms Dealer vs Direct Victim vs Unscathed Rival roles.' } },
+      { id: 'R1_2', layer: 1, title: 'Kimi: SEC filing structural fields', description: 'Define SEC 10-K inputs/outputs and pass-through clauses.', depends_on: ['R0_ALIGN'], assigned_agent: 'kimi', completed_by: 'kimi', deliverable_type: 'proposal', weight: 3, status: 'done', output: { eli5_takeaway: 'Check if a lemonade stand buys expensive lemons and can raise cup prices without losing kids.', summary: 'Added Input/Output pass-through elasticity and named supplier/customer graph.' } },
+      { id: 'R2_1', layer: 2, title: 'Venice: Red-team critique & trap check', description: 'Attack weak assumptions from R1.', depends_on: ['R1_1', 'R1_2'], assigned_agent: 'venice', deliverable_type: 'debate', weight: 3, status: 'in_progress' },
+      { id: 'R3_FINAL', layer: 3, title: 'Final Consensus & 5-Part ELI5 Blueprint', description: 'Merge all rounds into final rubric.', depends_on: ['R2_1'], assigned_agent: 'chatgpt', deliverable_type: 'final_report', weight: 4, status: 'pending' },
     ],
     blackboard: {
       facts: [
-        { ts: new Date().toISOString(), by_agent: 'gemini', task_id: 'T2', fact: 'Top 2 pure-play leaders control ~64% of segment backlog.', confidence: 88 },
-        { ts: new Date().toISOString(), by_agent: 'kimi', task_id: 'T3', fact: 'Tier-2 component lead times remain 18–24 months.', confidence: 86 },
+        { ts: new Date().toISOString(), by_agent: 'kimi', task_id: 'R1_2', fact: 'Freight brokers (RXO) pass through fuel surcharges while asset carriers absorb diesel spikes.', confidence: 90 },
       ],
       messages: [
-        { timestamp: new Date().toISOString(), from_agent: 'grok', to_agent: 'venice', type: 'handoff', task_id: 'T1', message: 'Stress-test the unverified supplier delay rumor from X before final scoring.' },
-        { timestamp: new Date().toISOString(), from_agent: 'kimi', to_agent: 'venice', type: 'critique_request', task_id: 'T3', message: 'Check whether H2 double-ordering invalidates the backlog growth metric.' },
+        { timestamp: new Date().toISOString(), from_agent: 'kimi', to_agent: 'all', type: 'alignment', task_id: 'R0_ALIGN', message: 'Team — we are locking the scope: design the exact compact company dossier fields so Lane pairs any headline to the right pure-play ticker.', eli5_takeaway: 'Think of each company card like a Pokémon trading card: 7 crisp stats on the front so you pick the right fighter in 2 seconds!' },
+        { timestamp: new Date().toISOString(), from_agent: 'grok', to_agent: 'kimi', type: 'debate', task_id: 'R1_1', message: '@kimi love the trading card idea — we MUST add an Explicit Negation field so Lane stops confusing asset-light brokers with truck owners!', eli5_takeaway: 'Write "NOT a hotel owner" right on Airbnb\'s card so nobody blames Airbnb when hotel buildings get flooded.' },
       ],
     },
     logs: [
-      { ts: new Date().toISOString(), level: 'info', agent: 'venice', text: 'Leased [T4] "Ruthless contrarian & pre-mortem critique" to @venice.' },
-      { ts: new Date().toISOString(), level: 'info', agent: 'kimi', text: '[T3] completed by @kimi (58% overall).' },
+      { ts: new Date().toISOString(), level: 'info', agent: 'venice', text: 'Leased [R2_1] "Venice: Red-team critique & trap check" to @venice.' },
     ],
   },
 };
@@ -99,7 +92,7 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.remove('show'), 3200);
+  toast._t = setTimeout(() => el.classList.remove('show'), 3400);
 }
 
 function esc(s) {
@@ -149,9 +142,41 @@ async function refreshState(silent = false) {
   }
 }
 
+function renderHealthAlert(state) {
+  const box = $('healthAlert');
+  if (state.demo) { box.style.display = 'none'; return; }
+
+  const warnings = [];
+  const workerVer = state.worker_version || '1.x (old)';
+  if (workerVer !== UI_VERSION) {
+    warnings.push(`Cloudflare Worker is running ${workerVer} (UI expects v${UI_VERSION}) — deploy worker/dist/worker.js to activate v2.0 Live Group Chat & Markdown rescue.`);
+  }
+  const staleTabs = (state.fleet || []).filter((a) => a.is_online && a.runner_version !== UI_VERSION);
+  if (staleTabs.length) {
+    const names = staleTabs.map((a) => `@${a.id} (${a.runner_version || 'v1.x'})`).join(', ');
+    warnings.push(`Outdated Tampermonkey tab(s): ${names} — update to v${UI_VERSION} in Oracle VM Firefox for clean reply capture & instant lock release.`);
+  }
+  const errTabs = (state.fleet || []).filter((a) => a.enabled && ['needs_login', 'dom_error', 'rate_limited'].includes(a.status));
+  if (errTabs.length) {
+    warnings.push(`Attention needed: ${errTabs.map((a) => `@${a.id} [${a.status}: ${a.status_message}]`).join(' · ')}`);
+  }
+
+  if (warnings.length) {
+    box.style.display = 'block';
+    box.innerHTML = warnings.map((w) => `<div>⚠ ${esc(w)}</div>`).join('');
+  } else {
+    box.style.display = 'none';
+  }
+}
+
 function render() {
   const { mission, fleet } = currentState;
   const badge = $('connBadge');
+  const vBadge = $('versionBadge');
+  const wVer = currentState.worker_version || '1.x';
+  vBadge.textContent = currentState.demo ? `Demo v${UI_VERSION}` : `UI v${UI_VERSION} · Worker v${wVer}`;
+  vBadge.className = `badge ${wVer === UI_VERSION ? 'ok' : 'warn'}`;
+
   if (currentState.demo) {
     badge.className = 'badge warn';
     badge.textContent = 'Demo Mode — Click Connect Worker';
@@ -161,11 +186,19 @@ function render() {
     badge.textContent = onlineCount > 0 ? `Live · ${onlineCount}/5 Agents Online` : 'Live · 0 Agents Online';
   }
 
+  if (mission.pacing_preset && $('pacingSelect')) {
+    $('pacingSelect').value = mission.pacing_preset;
+  }
+
+  renderHealthAlert(currentState);
+
   // Fleet Grid
   $('fleetGrid').innerHTML = (fleet || []).map((a) => {
     const dotCls = a.status === 'needs_login' || a.status === 'rate_limited' || a.status === 'dom_error'
       ? 'err'
       : (a.status === 'working' ? 'warn' : (a.is_online ? 'online' : 'off'));
+    const rVer = a.runner_version ? `v${a.runner_version}` : (a.is_online ? 'v1.x' : '—');
+    const verCls = a.runner_version === UI_VERSION ? 'ok' : (a.is_online ? 'stale' : '');
     return `
       <div class="agent-pill ${a.enabled ? '' : 'disabled'}">
         <div class="agent-head">
@@ -173,11 +206,14 @@ function render() {
             <span class="dot ${dotCls}"></span>
             <span style="color:${esc(a.color)}">${esc(a.name)}</span>
           </span>
-          <button class="small" data-toggle-agent="${esc(a.id)}" data-enabled="${a.enabled ? '1' : '0'}">${a.enabled ? 'On' : 'Off'}</button>
+          <div style="display:flex; gap:5px; align-items:center;">
+            <span class="ver-tag ${verCls}">${esc(rVer)}</span>
+            <button class="small" data-toggle-agent="${esc(a.id)}" data-enabled="${a.enabled ? '1' : '0'}">${a.enabled ? 'On' : 'Off'}</button>
+          </div>
         </div>
         <div class="agent-meta">
           <span>${esc(a.status_message || a.status)}</span>
-          <span>${a.turns_last_hour || 0}/${a.max_turns_per_hour || 15}/hr</span>
+          <span>${a.turns_last_hour || 0}/${a.max_turns_per_hour || 20}/hr</span>
         </div>
         <div class="agent-meta">
           <span>${esc(a.role)}</span>
@@ -190,11 +226,13 @@ function render() {
   const p = mission.progress || { weighted_percent: 0, done: 0, total: 0, ready: 0, blocked: 0, in_progress: 0, failed: 0 };
   const pct = p.weighted_percent || 0;
   $('goalTitle').textContent = mission.title || 'No active goal yet';
-  $('goalObjective').textContent = mission.objective || 'Click "+ Set Goal" to define a goal for your AI workspace.';
-  $('planSummary').textContent = mission.plan_summary ? `Strategy: ${mission.plan_summary}` : '';
+  $('goalObjective').textContent = mission.objective || 'Click "+ Set Goal" to start a live AI group discussion.';
+  $('planSummary').textContent = mission.plan_summary ? `Flow: ${mission.plan_summary}` : '';
   $('goalStatusBadge').textContent = (mission.status || 'idle').toUpperCase();
   $('goalStatusBadge').className = `badge ${mission.status === 'completed' ? 'ok' : mission.status === 'paused' ? 'warn' : 'accent'}`;
-  $('goalMeta').textContent = mission.id ? `ID: ${mission.id} · Planner: @${mission.planner_agent} · Routing: ${mission.routing_policy}` : '';
+  $('goalMeta').textContent = mission.id
+    ? `ID: ${mission.id} · Mode: ${mission.mode === 'dag' ? 'Architect DAG' : 'Live Group Chat'} · Moderator: @${mission.planner_agent} · Routing: ${mission.routing_policy}`
+    : '';
   $('btnPauseResume').textContent = mission.status === 'paused' ? 'Resume' : 'Pause';
   $('btnOpenSheet').href = mission.sheet_url || DEFAULT_SHEET;
 
@@ -202,13 +240,81 @@ function render() {
   $('progressArc').style.strokeDashoffset = String(circumference - (circumference * pct) / 100);
   $('progressArc').style.stroke = pct === 100 ? '#22c55e' : '#38bdf8';
   $('progressPct').textContent = `${pct}%`;
-  $('progressCount').textContent = `${p.done} / ${p.total} tasks`;
-  $('progressBreakdown').textContent = `Running: ${p.in_progress} · Ready: ${p.ready} · Waiting: ${p.blocked}${p.failed ? ` · Failed: ${p.failed}` : ''}`;
+  $('progressCount').textContent = `${p.done} / ${p.total} turns`;
+  $('progressBreakdown').textContent = `Active: ${p.in_progress} · Ready: ${p.ready} · Queued: ${p.blocked}${p.failed ? ` · Failed: ${p.failed}` : ''}`;
 
+  renderBlackboard(mission, fleet);
   renderDag(mission);
-  renderBlackboard(mission);
   renderDeliverable(mission);
   renderLogs(mission);
+}
+
+function renderBlackboard(mission, fleet = []) {
+  const bb = mission.blackboard || { facts: [], messages: [] };
+  const consensus = mission.consensus_brief || { agreed: [], open_debates: [] };
+
+  const agreed = consensus.agreed || [];
+  const debates = consensus.open_debates || [];
+  $('consensusCounts').textContent = `${agreed.length} agreed · ${debates.length} open debate(s)`;
+  $('consensusGrid').innerHTML = `
+    <div>
+      <div class="muted" style="font-size:0.75rem; margin-bottom:5px;">AGREED CONSENSUS</div>
+      ${agreed.length ? agreed.slice(-6).map((x) => `<div class="consensus-pill agreed">✓ ${esc(x)}</div>`).join('') : '<div class="muted" style="font-size:0.8rem;">Consensus points will appear here as agents align.</div>'}
+    </div>
+    <div>
+      <div class="muted" style="font-size:0.75rem; margin-bottom:5px;">OPEN DEBATES TO RESOLVE</div>
+      ${debates.length ? debates.slice(-5).map((x) => `<div class="consensus-pill debate">? ${esc(x)}</div>`).join('') : '<div class="muted" style="font-size:0.8rem;">No unresolved debates yet.</div>'}
+    </div>`;
+
+  const msgs = bb.messages || [];
+  $('chatCountBadge').textContent = `${msgs.length} message${msgs.length === 1 ? '' : 's'}`;
+
+  const feedEl = $('msgList');
+  const wasNearBottom = (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight) < 80;
+
+  feedEl.innerHTML = msgs.map((m) => {
+    const isHuman = m.from_agent === 'human';
+    const color = AGENT_COLORS[m.from_agent] || '#38bdf8';
+    const rescuedTag = m.format_rescued ? '<span class="badge warn" style="font-size:0.66rem; padding:1px 6px;">rescued</span>' : '';
+    const eli5Html = m.eli5_takeaway
+      ? `<div class="eli5-box"><span class="eli5-label">ELI5</span>${esc(m.eli5_takeaway)}</div>`
+      : '';
+    return `
+      <div class="chat-bubble ${isHuman ? 'human' : ''}" style="${isHuman ? '' : `border-left-color:${color}`}">
+        <div class="bubble-meta">
+          <span>
+            <strong style="color:${color}">@${esc(m.from_agent)}</strong>
+            → <strong>@${esc(m.to_agent || 'all')}</strong>
+            <span class="badge" style="font-size:0.68rem; padding:1px 6px;">${esc(m.type || 'chat')}</span>
+            ${rescuedTag}
+          </span>
+          <span class="muted" style="font-size:0.72rem;">${esc(m.task_id || '')} · ${relTime(m.timestamp)}</span>
+        </div>
+        <div class="bubble-body">${esc(m.message)}</div>
+        ${eli5Html}
+      </div>`;
+  }).join('') || '<div class="muted" style="padding:18px; text-align:center;">No chat bubbles yet — click <strong>Start Live Group Chat</strong> above or post a message below to kick off the AI brainstorm!</div>';
+
+  if (wasNearBottom) feedEl.scrollTop = feedEl.scrollHeight;
+
+  // Live "typing..." indicator for working agents
+  const working = (fleet || []).filter((a) => a.status === 'working');
+  const typingBar = $('typingBar');
+  if (working.length) {
+    typingBar.style.display = 'block';
+    typingBar.textContent = working.map((a) => `@${a.id} is typing (${a.status_message || 'working'})...`).join('  ·  ');
+  } else {
+    typingBar.style.display = 'none';
+  }
+
+  $('factList').innerHTML = (bb.facts || []).slice().reverse().map((f) => `
+    <div class="feed-item">
+      <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
+        <span style="color:${AGENT_COLORS[f.by_agent] || '#fff'}; font-weight:600;">@${esc(f.by_agent)} (${esc(f.task_id)})</span>
+        <span class="muted" style="font-size:0.74rem;">${f.confidence || 80}% conf</span>
+      </div>
+      <div>${esc(f.fact)}</div>
+    </div>`).join('') || '<div class="muted">Verified facts discovered during the group chat will be pinned here automatically.</div>';
 }
 
 function renderDag(mission) {
@@ -216,8 +322,8 @@ function renderDag(mission) {
   const tasks = mission.tasks || [];
   if (!tasks.length) {
     container.innerHTML = `<div class="card muted">${mission.status === 'planning'
-      ? `Waiting for @${esc(mission.planner_agent)} to decompose the goal into prerequisite subtasks...`
-      : 'No subtasks yet. Click "+ Set Goal" to create one.'}</div>`;
+      ? `Waiting for @${esc(mission.planner_agent)} to build the graph — or click <strong>Start Live Group Chat</strong> above to begin immediately!`
+      : 'No discussion rounds yet. Click "+ Set Goal" to create one.'}</div>`;
     return;
   }
 
@@ -232,7 +338,8 @@ function renderDag(mission) {
   const sortedLayers = [...byLayer.keys()].sort((a, b) => a - b);
   container.innerHTML = sortedLayers.map((layerIdx) => {
     const items = byLayer.get(layerIdx);
-    const label = layerIdx === 0 ? 'Layer 0 · Root Prerequisites' : (layerIdx === sortedLayers[sortedLayers.length - 1] ? `Layer ${layerIdx} · Final Synthesis` : `Layer ${layerIdx} · Depends on Earlier Layers`);
+    const label = layerIdx === 0 ? 'Round 0 · Alignment & Root Prerequisites'
+      : (layerIdx === sortedLayers[sortedLayers.length - 1] ? `Round ${layerIdx} · Final Consensus & ELI5` : `Round ${layerIdx} · Parallel Debate & Refinement`);
     const cards = items.map((t) => {
       const depsMet = (t.depends_on || []).every((d) => taskMap.get(d)?.status === 'done');
       const visualStatus = t.status === 'pending' && depsMet ? 'ready' : t.status;
@@ -242,6 +349,7 @@ function renderDag(mission) {
         const met = taskMap.get(d)?.status === 'done';
         return `<span class="dep-chip ${met ? 'met' : ''}">needs ${esc(d)} ${met ? '✓' : '⏳'}</span>`;
       }).join('');
+      const preview = (t.output && (t.output.eli5_takeaway || t.output.summary)) || t.description;
       return `
         <div class="task-card ${visualStatus}" data-open-task="${esc(t.id)}">
           <div class="task-top">
@@ -249,46 +357,25 @@ function renderDag(mission) {
             <span class="agent-tag" style="background:${color}">@${esc(agentId)}</span>
           </div>
           <div class="task-title">${esc(t.title)}</div>
-          <div class="muted" style="font-size:0.78rem;">${esc((t.output && t.output.summary) || t.description).slice(0, 120)}</div>
+          <div class="muted" style="font-size:0.78rem;">${esc(preview).slice(0, 140)}</div>
           <div class="dep-chips">
             <span class="dep-chip">${esc(visualStatus.replace('_', ' '))}</span>
             ${depChips}
           </div>
         </div>`;
     }).join('');
-    return `<div class="layer-block"><div class="layer-title"><span>${label}</span><span>${items.length} task(s)</span></div><div class="task-grid">${cards}</div></div>`;
+    return `<div class="layer-block"><div class="layer-title"><span>${label}</span><span>${items.length} turn(s)</span></div><div class="task-grid">${cards}</div></div>`;
   }).join('');
 }
 
-function renderBlackboard(mission) {
-  const bb = mission.blackboard || { facts: [], messages: [] };
-  $('msgList').innerHTML = (bb.messages || []).slice().reverse().map((m) => `
-    <div class="feed-item">
-      <div style="display:flex; justify-content:space-between; gap:6px; margin-bottom:4px;">
-        <span><strong style="color:${AGENT_COLORS[m.from_agent] || '#fff'}">@${esc(m.from_agent)}</strong> → <strong>@${esc(m.to_agent)}</strong> <span class="badge">${esc(m.type || 'handoff')}</span></span>
-        <span class="muted" style="font-size:0.74rem;">${esc(m.task_id || '')} · ${relTime(m.timestamp)}</span>
-      </div>
-      <div>${esc(m.message)}</div>
-    </div>`).join('') || '<div class="muted">No cross-agent messages yet.</div>';
-
-  $('factList').innerHTML = (bb.facts || []).slice().reverse().map((f) => `
-    <div class="feed-item">
-      <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
-        <span style="color:${AGENT_COLORS[f.by_agent] || '#fff'}; font-weight:600;">@${esc(f.by_agent)} (${esc(f.task_id)})</span>
-        <span class="muted" style="font-size:0.74rem;">${f.confidence || 80}% conf</span>
-      </div>
-      <div>${esc(f.fact)}</div>
-    </div>`).join('') || '<div class="muted">No shared blackboard facts yet.</div>';
-}
-
 function renderDeliverable(mission) {
-  $('finalDeliverable').textContent = mission.final_deliverable || 'Final deliverable will appear here automatically once all prerequisite DAG tasks reach 100%.';
+  $('finalDeliverable').textContent = mission.final_deliverable || 'Final ELI5 consensus deliverable will appear here automatically once all rounds reach 100%.';
 }
 
 function renderLogs(mission) {
   $('logList').innerHTML = (mission.logs || []).map((l) => `
     <div class="feed-item">
-      <span class="muted" style="font-size:0.74rem;">${relTime(l.ts)} · @${esc(l.agent || 'hub')}</span>
+      <span class="muted" style="font-size:0.74rem;">${relTime(l.ts)} · @${esc(l.agent || 'hub')} · ${esc(l.level || 'info')}</span>
       <div>${esc(l.text)}</div>
     </div>`).join('') || '<div class="muted">No log entries yet.</div>';
 }
@@ -300,9 +387,10 @@ function openTaskModal(taskId) {
   const out = t.output || {};
   $('taskInspectorBody').innerHTML = `
     <p class="muted"><strong>Status:</strong> ${esc(t.status)} · <strong>Assigned:</strong> @${esc(t.assigned_agent)} ${t.completed_by ? `· <strong>Done by:</strong> @${esc(t.completed_by)}` : ''} · <strong>Depends on:</strong> ${(t.depends_on || []).join(', ') || 'None'}</p>
-    <label>Description</label>
+    <label>Instructions</label>
     <div class="pre-box">${esc(t.description)}</div>
     ${t.last_error ? `<label style="color:#fca5a5;">Last Error</label><div class="pre-box">${esc(t.last_error)}</div>` : ''}
+    ${out.eli5_takeaway ? `<label style="color:#86efac;">ELI5 Takeaway</label><div class="pre-box">${esc(out.eli5_takeaway)}</div>` : ''}
     ${out.summary ? `<label>Summary (Confidence: ${out.confidence || 80}%)</label><div class="pre-box">${esc(out.summary)}</div>` : ''}
     ${(out.key_findings || []).length ? `<label>Key Findings</label><div class="pre-box">${esc(out.key_findings.map((x) => '• ' + x).join('\n'))}</div>` : ''}
     ${out.detailed_markdown ? `<label>Detailed Notes</label><div class="pre-box">${esc(out.detailed_markdown)}</div>` : ''}
@@ -312,7 +400,7 @@ function openTaskModal(taskId) {
         ${['any', 'chatgpt', 'venice', 'kimi', 'gemini', 'grok'].map((id) => `<option value="${id}" ${t.assigned_agent === id ? 'selected' : ''}>@${id}</option>`).join('')}
       </select>
       <button id="btnApplyReassign" class="small primary">Reassign</button>
-      <button id="btnRetryTask" class="small">Retry Task</button>
+      <button id="btnRetryTask" class="small">Retry Turn</button>
     </div>`;
   $('btnApplyReassign').onclick = async () => {
     try {
@@ -367,6 +455,7 @@ $('btnNewGoal').onclick = () => {
   $('fTitle').value = '';
   $('fObjective').value = '';
   $('fContext').value = '';
+  $('fMode').value = 'group_chat';
   $('fSheetUrl').value = currentState.mission.sheet_url || DEFAULT_SHEET;
   openModal('goalModal');
 };
@@ -378,7 +467,8 @@ $('btnEditGoal').onclick = () => {
   $('fTitle').value = m.title || '';
   $('fObjective').value = m.objective || '';
   $('fContext').value = m.context || '';
-  $('fPlanner').value = m.planner_agent || 'chatgpt';
+  $('fMode').value = m.mode || 'group_chat';
+  $('fPlanner').value = m.planner_agent || 'kimi';
   $('fRouting').value = m.routing_policy || 'auto_fallback';
   $('fSheetUrl').value = m.sheet_url || DEFAULT_SHEET;
   openModal('goalModal');
@@ -389,6 +479,7 @@ $('btnSaveGoal').onclick = async () => {
     title: $('fTitle').value.trim(),
     objective: $('fObjective').value.trim(),
     context: $('fContext').value.trim(),
+    mode: $('fMode').value,
     planner_agent: $('fPlanner').value,
     routing_policy: $('fRouting').value,
     sheet_url: $('fSheetUrl').value.trim(),
@@ -397,7 +488,7 @@ $('btnSaveGoal').onclick = async () => {
     await api('/api/goal', { method: goalModalMode === 'create' ? 'POST' : 'PATCH', body: JSON.stringify(payload) });
     closeModal('goalModal');
     await refreshState();
-    toast(goalModalMode === 'create' ? 'New goal launched!' : 'Goal updated');
+    toast(goalModalMode === 'create' ? 'Goal launched!' : 'Goal updated');
   } catch (e) { toast(e.message); }
 };
 
@@ -410,12 +501,37 @@ $('btnPauseResume').onclick = async () => {
   } catch (e) { toast(e.message); }
 };
 
+$('btnUnlock').onclick = async () => {
+  try {
+    const r = await api('/api/goal/unlock', { method: 'POST' });
+    await refreshState();
+    toast(`Self-heal complete (${r.unlocked || 0} lock(s) cleared)`);
+  } catch (e) { toast(e.message); }
+};
+
+$('btnStartGroup').onclick = async () => {
+  if (!confirm('Launch an instant 4-round Live Group Chat across all online agents for this goal?')) return;
+  try {
+    await api('/api/goal/replan', { method: 'POST', body: JSON.stringify({ instant_group_chat: true }) });
+    await refreshState();
+    toast('Live Group Discussion launched!');
+  } catch (e) { toast(e.message); }
+};
+
 $('btnReplan').onclick = async () => {
   if (!confirm('Reset the current subtask DAG and let the planner build a fresh prerequisite graph?')) return;
   try {
-    await api('/api/goal/replan', { method: 'POST' });
+    await api('/api/goal/replan', { method: 'POST', body: JSON.stringify({ instant_group_chat: false }) });
     await refreshState();
     toast('Reset to planning phase');
+  } catch (e) { toast(e.message); }
+};
+
+$('pacingSelect').onchange = async () => {
+  try {
+    await api('/api/fleet/pacing', { method: 'PATCH', body: JSON.stringify({ preset: $('pacingSelect').value }) });
+    await refreshState();
+    toast(`Fleet speed set to ${$('pacingSelect').value}`);
   } catch (e) { toast(e.message); }
 };
 
@@ -438,16 +554,23 @@ $('btnAddTask').onclick = async () => {
   } catch (e) { toast(e.message); }
 };
 
-$('btnSendMsg').onclick = async () => {
+async function sendChatMessage() {
   const msg = $('msgInput').value.trim();
   if (!msg) return;
+  const wake = Boolean($('msgWakeAgents') && $('msgWakeAgents').checked);
   try {
-    await api('/api/blackboard/message', { method: 'POST', body: JSON.stringify({ to_agent: $('msgTarget').value, message: msg }) });
+    const r = await api('/api/blackboard/message', {
+      method: 'POST',
+      body: JSON.stringify({ to_agent: $('msgTarget').value, message: msg, trigger_followup: wake }),
+    });
     $('msgInput').value = '';
     await refreshState();
-    toast('Directive posted to blackboard');
+    toast(r.spawned ? `Sent! Woke ${r.spawned} agent(s) to reply live.` : 'Message posted to group chat');
   } catch (e) { toast(e.message); }
-};
+}
+
+$('btnSendMsg').onclick = sendChatMessage;
+$('msgInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChatMessage(); } });
 
 $('btnResync').onclick = async () => {
   try {
@@ -507,4 +630,4 @@ $('btnClearSettings').onclick = () => {
 })();
 
 refreshState(true);
-setInterval(() => { if (!document.hidden && isLiveMode()) refreshState(true); }, 20000);
+setInterval(() => { if (!document.hidden && isLiveMode()) refreshState(true); }, 8000);

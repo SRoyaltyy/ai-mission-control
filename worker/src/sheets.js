@@ -10,12 +10,16 @@ export async function pushToSheets(env, payload) {
       secret: env.SHEETS_WEBHOOK_SECRET || '',
       timestamp: payload.timestamp || new Date().toISOString(),
     };
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       redirect: 'follow',
+      signal: controller ? controller.signal : undefined,
     });
+    if (timer) clearTimeout(timer);
     const text = await res.text();
     let parsed = null;
     try { parsed = JSON.parse(text); } catch (_) {}
@@ -75,7 +79,7 @@ function csvCell(v) {
 }
 
 export function missionToCsv(mission) {
-  const header = ['Goal ID', 'Task ID', 'Task Title', 'Agent', 'Depends On', 'Status', 'Confidence', 'Summary', 'Key Findings', 'Risks / Gaps', 'Sources'];
+  const header = ['Goal ID', 'Task ID', 'Task Title', 'Agent', 'Depends On', 'Status', 'Confidence', 'ELI5 Takeaway', 'Summary', 'Key Findings', 'Risks / Gaps', 'Sources'];
   const lines = [header.map(csvCell).join(',')];
   for (const t of mission.tasks || []) {
     const out = t.output || {};
@@ -87,6 +91,7 @@ export function missionToCsv(mission) {
       (t.depends_on || []).join('; '),
       t.status,
       out.confidence != null ? out.confidence : '',
+      out.eli5_takeaway || '',
       out.summary || '',
       Array.isArray(out.key_findings) ? out.key_findings.join(' | ') : '',
       Array.isArray(out.risks_or_gaps) ? out.risks_or_gaps.join(' | ') : '',

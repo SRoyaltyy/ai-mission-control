@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI Mission Control — Multi-Agent Workspace</title>
+  <title>AI Mission Control — Live Multi-Agent Group Workspace</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -12,16 +12,25 @@
       <div class="brand">
         <h1>AI Mission Control</h1>
         <span id="connBadge" class="badge warn">Demo Mode</span>
+        <span id="versionBadge" class="badge">UI v2.0.0</span>
       </div>
       <div class="actions">
         <button id="btnNewGoal" class="primary">+ Set Goal</button>
         <button id="btnPauseResume">Pause</button>
+        <button id="btnUnlock" class="small" title="Instantly release stuck locks & kick off Live Group Discussion">Unstick &amp; Heal</button>
+        <select id="pacingSelect" class="compact-select" title="Fleet discussion speed">
+          <option value="fast">Speed: Live Chat (25–45s)</option>
+          <option value="balanced" selected>Speed: Balanced (50–100s)</option>
+          <option value="gentle">Speed: Gentle 24/7 (3m)</option>
+        </select>
         <a id="btnOpenSheet" class="btn" href="https://docs.google.com/spreadsheets/d/1rCSBt3ZbdNnnKY7EXey5pRSdePS6OMULVuf03ftzslc/edit" target="_blank" rel="noopener">Google Sheet</a>
         <button id="btnResync">Sync Sheet</button>
         <button id="btnExportCsv">Export CSV</button>
         <button id="btnSettings">Connect Worker</button>
       </div>
     </header>
+
+    <div id="healthAlert" class="health-alert" style="display:none;"></div>
 
     <section id="fleetGrid" class="fleet-grid" aria-label="AI Agent Fleet"></section>
 
@@ -37,6 +46,7 @@
         <div class="actions" style="margin-top:12px;">
           <button id="btnEditGoal" class="small">Edit Goal</button>
           <button id="btnAddTask" class="small">+ Add Subtask</button>
+          <button id="btnStartGroup" class="small primary">Start Live Group Chat</button>
           <button id="btnReplan" class="small">Re-plan DAG</button>
           <button id="btnRefresh" class="small">Refresh Now</button>
         </div>
@@ -59,52 +69,76 @@
     </section>
 
     <nav class="tabs">
-      <button class="tab-btn active" data-tab="dag">Prerequisite DAG</button>
-      <button class="tab-btn" data-tab="blackboard">Shared Blackboard &amp; Messages</button>
+      <button class="tab-btn active" data-tab="blackboard">Live Group Chat &amp; ELI5</button>
+      <button class="tab-btn" data-tab="dag">Discussion Rounds / DAG</button>
       <button class="tab-btn" data-tab="deliverable">Final Deliverable</button>
-      <button class="tab-btn" data-tab="logs">Activity Logs</button>
+      <button class="tab-btn" data-tab="logs">Activity &amp; Health Logs</button>
     </nav>
 
     <main>
-      <section id="tab-dag" class="tab-panel">
-        <div id="dagLayers" class="dag-layers"></div>
-      </section>
-
-      <section id="tab-blackboard" class="tab-panel" style="display:none;">
-        <div class="split-grid">
-          <div class="card">
-            <h3 style="margin-top:0;">Cross-Agent Messages</h3>
-            <div style="display:flex; gap:8px; margin-bottom:10px;">
-              <select id="msgTarget" style="max-width:140px;">
-                <option value="all">@all</option>
-                <option value="chatgpt">@chatgpt</option>
-                <option value="venice">@venice</option>
-                <option value="kimi">@kimi</option>
-                <option value="gemini">@gemini</option>
-                <option value="grok">@grok</option>
-              </select>
-              <input id="msgInput" placeholder="Post a directive or tip to the AI team..." />
-              <button id="btnSendMsg" class="primary small">Send</button>
-            </div>
-            <div id="msgList"></div>
+      <section id="tab-blackboard" class="tab-panel">
+        <div class="consensus-bar card" id="consensusBox" style="margin-bottom:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+            <strong style="color:#38bdf8;">Pinned Team Consensus &amp; Open Debates</strong>
+            <span id="consensusCounts" class="muted" style="font-size:0.75rem;"></span>
           </div>
+          <div class="split-grid" id="consensusGrid"></div>
+        </div>
+
+        <div class="chat-layout">
+          <div class="card chat-shell">
+            <div class="chat-header">
+              <div>
+                <h3 style="margin:0;">Live AI Group Room</h3>
+                <span class="muted" style="font-size:0.76rem;">Agents debate live, refine each other's ideas, and translate every turn into ELI5.</span>
+              </div>
+              <span id="chatCountBadge" class="badge accent">0 messages</span>
+            </div>
+
+            <div id="msgList" class="chat-feed"></div>
+            <div id="typingBar" class="typing-bar" style="display:none;"></div>
+
+            <div class="chat-composer">
+              <div class="composer-row">
+                <select id="msgTarget" style="max-width:130px;">
+                  <option value="all">@all</option>
+                  <option value="chatgpt">@chatgpt</option>
+                  <option value="venice">@venice</option>
+                  <option value="kimi">@kimi</option>
+                  <option value="gemini">@gemini</option>
+                  <option value="grok">@grok</option>
+                </select>
+                <input id="msgInput" placeholder="Message the AI group (just like WhatsApp)..." />
+                <button id="btnSendMsg" class="primary small">Send</button>
+              </div>
+              <label class="inline-check">
+                <input type="checkbox" id="msgWakeAgents" checked style="width:auto;" />
+                <span>Wake selected agent(s) to reply immediately in the group chat</span>
+              </label>
+            </div>
+          </div>
+
           <div class="card">
-            <h3 style="margin-top:0;">Shared Workspace Facts</h3>
+            <h3 style="margin-top:0;">Shared Verified Facts</h3>
             <div id="factList"></div>
           </div>
         </div>
       </section>
 
+      <section id="tab-dag" class="tab-panel" style="display:none;">
+        <div id="dagLayers" class="dag-layers"></div>
+      </section>
+
       <section id="tab-deliverable" class="tab-panel" style="display:none;">
         <div class="card">
-          <h3 style="margin-top:0;">Final Synthesized Output</h3>
-          <div id="finalDeliverable" class="pre-box">Waiting for all DAG tasks to complete...</div>
+          <h3 style="margin-top:0;">Final Consensus &amp; ELI5 Deliverable</h3>
+          <div id="finalDeliverable" class="pre-box">Waiting for all rounds to complete...</div>
         </div>
       </section>
 
       <section id="tab-logs" class="tab-panel" style="display:none;">
         <div class="card">
-          <h3 style="margin-top:0;">Hub Activity Log</h3>
+          <h3 style="margin-top:0;">Hub Activity &amp; Diagnostics Log</h3>
           <div id="logList"></div>
         </div>
       </section>
@@ -119,32 +153,43 @@
         <button class="small" data-close="goalModal">Close</button>
       </div>
       <label for="fTitle">Goal Title</label>
-      <input id="fTitle" placeholder="e.g. Evaluate AI Power Grid Bottlenecks for Q1" />
+      <input id="fTitle" placeholder="e.g. Design Master Company Research Rubric for Lane News Trader" />
       <label for="fObjective">Detailed Goal / Objective</label>
-      <textarea id="fObjective" placeholder="Describe the goal clearly. The Lead Planner will decompose it into prerequisite subtasks and assign each AI specialist..."></textarea>
-      <label for="fContext">Optional Constraints / Output Format Hints</label>
-      <textarea id="fContext" style="min-height:64px;" placeholder="e.g. Focus on verifiable financial metrics, include bull & bear cases, output structured rows for Google Sheets"></textarea>
+      <textarea id="fObjective" placeholder="Describe what the AI group should solve, debate, and deliver in ELI5..."></textarea>
+      <label for="fContext">Optional Constraints / Reference Links</label>
+      <textarea id="fContext" style="min-height:64px;" placeholder="e.g. Explain every idea like I'm 5, challenge weak assumptions, output structured rows"></textarea>
       <div class="split-grid">
         <div>
-          <label for="fPlanner">Lead DAG Planner</label>
-          <select id="fPlanner">
-            <option value="chatgpt">ChatGPT (GPT-6.2)</option>
-            <option value="kimi">Kimi</option>
-            <option value="gemini">Google AI Pro (Gemini)</option>
-            <option value="venice">Venice AI</option>
-            <option value="grok">Grok</option>
+          <label for="fMode">Collaboration Mode</label>
+          <select id="fMode">
+            <option value="group_chat">Live Group Chat (Instant 4-Round Debate — Recommended)</option>
+            <option value="dag">Architect DAG (Planner designs custom graph first)</option>
           </select>
         </div>
         <div>
-          <label for="fRouting">Routing Policy</label>
-          <select id="fRouting">
-            <option value="auto_fallback">Auto-Fallback (if assigned AI is offline)</option>
-            <option value="strict">Strict (wait for exact assigned AI)</option>
+          <label for="fPlanner">Lead Moderator / Planner</label>
+          <select id="fPlanner">
+            <option value="kimi">Kimi</option>
+            <option value="grok">Grok</option>
+            <option value="venice">Venice AI</option>
+            <option value="gemini">Google AI Pro (Gemini)</option>
+            <option value="chatgpt">ChatGPT (GPT-6.2)</option>
           </select>
         </div>
       </div>
-      <label for="fSheetUrl">Google Sheet URL</label>
-      <input id="fSheetUrl" value="https://docs.google.com/spreadsheets/d/1rCSBt3ZbdNnnKY7EXey5pRSdePS6OMULVuf03ftzslc/edit" />
+      <div class="split-grid">
+        <div>
+          <label for="fRouting">Routing Policy</label>
+          <select id="fRouting">
+            <option value="auto_fallback">Auto-Fallback (healthy peers cover offline/failed agents)</option>
+            <option value="strict">Strict (wait for exact assigned AI)</option>
+          </select>
+        </div>
+        <div>
+          <label for="fSheetUrl">Google Sheet URL</label>
+          <input id="fSheetUrl" value="https://docs.google.com/spreadsheets/d/1rCSBt3ZbdNnnKY7EXey5pRSdePS6OMULVuf03ftzslc/edit" />
+        </div>
+      </div>
       <div class="actions" style="margin-top:14px; justify-content:flex-end;">
         <button data-close="goalModal">Cancel</button>
         <button id="btnSaveGoal" class="primary">Launch Goal</button>

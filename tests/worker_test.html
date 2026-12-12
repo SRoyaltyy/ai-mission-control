@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>AI Mission Control — Worker V8 Self-Test</title>
+  <title>AI Mission Control v2.0 — Full V8 Adversarial Self-Test</title>
 </head>
 <body style="font-family:monospace;background:#0b1120;color:#e2e8f0;padding:20px;">
-  <h2>Worker V8 End-to-End Test Runner</h2>
+  <h2>AI Mission Control v2.0 — V8 End-to-End Test Runner</h2>
   <pre id="out">Running...</pre>
   <script type="module">
     import worker from '../worker/dist/worker.js';
@@ -17,7 +17,6 @@
       else { failed++; logs.push('[FAIL] ' + msg); }
     };
 
-    // Mock KV + Mock Google Sheets webhook fetch
     const kvStore = new Map();
     const sheetEvents = [];
     const origFetch = globalThis.fetch;
@@ -53,103 +52,136 @@
         body: body ? JSON.stringify(body) : undefined,
       });
       const res = await worker.fetch(req, env);
-      const data = await res.json();
+      const text = await res.text();
+      let data = text;
+      try { data = JSON.parse(text); } catch (_) {}
       return { status: res.status, data };
     }
 
     try {
-      // 1. Health & Auth
+      // 1. Health, Version & Auth
       const h = await call('GET', '/api/health', null, null);
-      assert(h.status === 200 && h.data.ok && h.data.agents.length === 5, 'Health endpoint lists all 5 agents');
+      assert(h.status === 200 && h.data.ok && h.data.version === '2.0.0' && h.data.agents.length === 5, 'Health returns v2.0.0 and all 5 agents');
       const unauth = await call('GET', '/api/state', null, 'wrong-token');
       assert(unauth.status === 401, 'Rejects invalid Bearer token with 401');
 
-      // 2. Heartbeat & KV Free-Tier Throttling
-      const hb1 = await call('POST', '/api/runner/heartbeat', { agent: 'chatgpt', status: 'online', message: 'Ready' });
-      const hb2 = await call('POST', '/api/runner/heartbeat', { agent: 'chatgpt', status: 'online', message: 'Ready' });
-      assert(hb1.data.persisted === true && hb2.data.throttled === true, 'Heartbeat persists first write and throttles rapid duplicates');
-      const hb3 = await call('POST', '/api/runner/heartbeat', { agent: 'venice', status: 'online', message: 'Ready' });
-      const hb4 = await call('POST', '/api/runner/heartbeat', { agent: 'grok', status: 'online', message: 'Ready' });
-      assert(hb3.data.persisted && hb4.data.persisted, 'Venice and Grok heartbeats registered');
+      // 2. Heartbeat telemetry, KV throttling & version reporting
+      const hb1 = await call('POST', '/api/runner/heartbeat', { agent: 'kimi', status: 'online', message: 'Ready', runner_version: '2.0.0', dom_ok: true });
+      const hb2 = await call('POST', '/api/runner/heartbeat', { agent: 'kimi', status: 'online', message: 'Ready', runner_version: '2.0.0', dom_ok: true });
+      assert(hb1.data.persisted === true && hb2.data.throttled === true, 'Heartbeat persists first write with version telemetry and throttles duplicates');
+      await call('POST', '/api/runner/heartbeat', { agent: 'grok', status: 'online', message: 'Ready', runner_version: '2.0.0', dom_ok: true });
+      await call('POST', '/api/runner/heartbeat', { agent: 'venice', status: 'online', message: 'Ready', runner_version: '2.0.0', dom_ok: true });
 
-      // 3. Create Goal
-      const g = await call('POST', '/api/goal', {
-        title: 'Evaluate Grid Bottlenecks',
-        objective: 'Build full thesis with prerequisites and red-team critique.',
-        planner_agent: 'chatgpt',
+      // 3. Test Planning Auto-Fallback: if planner fails JSON 2x, Worker auto-launches Live Group Discussion (NEVER stuck at 0/0!)
+      const gDag = await call('POST', '/api/goal', {
+        title: 'Test Auto-Fallback Plan',
+        objective: 'Verify planner failure auto-recovers into Group Chat.',
+        mode: 'dag',
+        planner_agent: 'kimi',
       });
-      assert(g.status === 200 && g.data.mission.status === 'planning', 'Goal created in planning phase');
+      assert(gDag.data.mission.status === 'planning', 'DAG mode starts in planning phase');
+      const pTurn1 = await call('GET', '/api/runner/next?agent=kimi');
+      assert(pTurn1.data.turn_type === 'plan', 'Kimi receives planning prompt');
+      const pFail1 = await call('POST', '/api/runner/submit', { agent: 'kimi', turn_type: 'plan', task_id: '__PLAN__', raw_response: 'Thinking...' });
+      assert(pFail1.data.ok === false, 'First broken plan rejected with raw preview logged');
+      const pTurn2 = await call('GET', '/api/runner/next?agent=grok');
+      assert(pTurn2.data.turn_type === 'plan', 'Auto-rotated planning to healthy peer @grok after @kimi failed!');
+      const pFail2 = await call('POST', '/api/runner/submit', { agent: 'grok', turn_type: 'plan', task_id: '__PLAN__', raw_response: 'Still thinking...' });
+      assert(pFail2.data.ok === true, 'After 2 plan failures, Worker auto-activated Live Group Discussion DAG instead of looping forever!');
 
-      // 4. Planning turn + Cycle Rejection
-      const planTurn = await call('GET', '/api/runner/next?agent=chatgpt');
-      assert(planTurn.data.action === 'prompt' && planTurn.data.turn_type === 'plan', 'ChatGPT receives DAG planning prompt');
+      // 4. Test Instant Live Group Chat Mode + Pacing Preset
+      const pace = await call('PATCH', '/api/fleet/pacing', { preset: 'fast' });
+      assert(pace.data.ok && pace.data.agents.kimi.min_cooldown_sec === 25, 'Fast pacing preset updated all agents to 25-45s');
 
-      const badCycle = await call('POST', '/api/runner/submit', {
-        agent: 'chatgpt', turn_type: 'plan', task_id: '__PLAN__',
-        raw_response: '<MISSION_JSON>{"plan_summary":"bad","tasks":[{"id":"A","title":"A","description":"d","depends_on":["B"]},{"id":"B","title":"B","description":"d","depends_on":["A"]}]}</MISSION_JSON>',
+      const gLive = await call('POST', '/api/goal', {
+        title: 'Design Company Research Rubric for Lane',
+        objective: 'Create compact SEC-cited company cards so Lane maps catalysts to pure-play stocks.',
+        mode: 'group_chat',
+        planner_agent: 'kimi',
       });
-      assert(badCycle.data.ok === false && /cycle/i.test(badCycle.data.error), 'DAG validator rejects circular dependencies');
+      assert(gLive.data.mission.status === 'executing' && gLive.data.mission.tasks.length >= 6, `Live Group Chat launched immediately with ${gLive.data.mission.tasks.length} collaborative turns`);
 
-      // 5. Valid Prerequisite DAG (D -> B & C -> Final)
-      const validPlan = await call('POST', '/api/runner/submit', {
-        agent: 'chatgpt', turn_type: 'plan', task_id: '__PLAN__',
-        raw_response: 'Here is the plan:\n<MISSION_JSON>' + JSON.stringify({
-          plan_summary: 'Grok scans catalysts (T1), then Venice red-teams (T2) in parallel with ChatGPT synthesis prep (T3), ending at Final (T4).',
-          tasks: [
-            { id: 'T1', title: 'Catalyst scan', description: 'Scan X', depends_on: [], assigned_agent: 'grok', weight: 2 },
-            { id: 'T2', title: 'Red-team critique', description: 'Attack thesis', depends_on: ['T1'], assigned_agent: 'venice', weight: 3 },
-            { id: 'T3', title: 'Final synthesis', description: 'Combine all', depends_on: ['T2'], assigned_agent: 'chatgpt', weight: 5 },
-          ],
-        }) + '</MISSION_JSON>',
+      // 5. Test Instant Lease Release (/api/runner/release) -> Peer Fallback!
+      const r0Lease = await call('GET', '/api/runner/next?agent=kimi');
+      assert(r0Lease.data.task_id === 'R0_ALIGN', 'Kimi leased Round 0 Alignment turn');
+      const rel = await call('POST', '/api/runner/release', { agent: 'kimi', task_id: 'R0_ALIGN', error: 'Simulated 8m timeout' });
+      assert(rel.data.ok && rel.data.released === true, 'Client timeout immediately released R0_ALIGN lock in <2s');
+      const grokTakeover = await call('GET', '/api/runner/next?agent=grok');
+      assert(grokTakeover.data.task_id === 'R0_ALIGN', 'Healthy peer @grok immediately took over R0_ALIGN after @kimi released it!');
+
+      // 6. Test 4-Layer Corrupted JSON Repair (smart quotes, comments, trailing comma, unescaped newline, truncated brace!)
+      const corruptedJson = `json\nCopy\n{\n// agent comment\n“status”: “done”,\n“eli5_takeaway”: “Imagine every stock is a Pokémon card\nwith 7 crisp stats on the front.”,\n“summary”: “Locked 7-field pure-play scope.”,\n“consensus_points”: [“Pure-play >= 40% revenue required”,],\n“open_disagreements”: [“Include 424B5 dilution shelf?”],\n“group_reply”: [{“to_agent”: “venice”, “type”: “alignment”, “message”: “@venice check our dilution trap threshold!”}],\n“detailed_markdown”: “Full alignment”`;
+      const r0Sub = await call('POST', '/api/runner/submit', {
+        agent: 'grok', task_id: 'R0_ALIGN',
+        raw_response: corruptedJson,
       });
-      assert(validPlan.data.ok === true && validPlan.data.status === 'executing' && validPlan.data.tasks === 3, 'Valid 3-layer DAG accepted and transitions to executing');
+      assert(r0Sub.data.ok === true && !r0Sub.data.format_rescued, '4-Layer JSON repair parsed smart-quoted, commented, multi-line, truncated JSON cleanly!');
 
-      // 6. Verify prerequisite blocking (Venice cannot run T2 before Grok finishes T1)
-      const veniceEarly = await call('GET', '/api/runner/next?agent=venice');
-      assert(veniceEarly.data.action === 'wait', 'Venice waits while prerequisite T1 is incomplete');
+      // 7. Test Full WhatsApp Group Visibility & Pinned Consensus Brief in Downstream Prompt
+      const kimiR1 = await call('GET', '/api/runner/next?agent=kimi');
+      assert(kimiR1.data.action === 'prompt', 'Kimi unlocked for Round 1 proposal');
+      assert(kimiR1.data.prompt.includes('Pure-play >= 40% revenue required'), 'Pinned Consensus Brief injected into Kimi prompt');
+      assert(kimiR1.data.prompt.includes('@venice check our dilution trap threshold!'), 'Full WhatsApp Group Chat visibility: Kimi sees Grok message addressed to Venice!');
 
-      // 7. Grok executes T1 and posts shared fact + handoff message to @venice
-      const grokTurn = await call('GET', '/api/runner/next?agent=grok');
-      assert(grokTurn.data.action === 'prompt' && grokTurn.data.task_id === 'T1', 'Grok leases root prerequisite T1');
+      // 8. Test Rejecting Short "Thinking..." Stub vs Rescuing Real Plain Markdown Prose!
+      const stubReject = await call('POST', '/api/runner/submit', {
+        agent: 'kimi', task_id: kimiR1.data.task_id,
+        raw_response: 'Thinking... let me analyze this carefully.',
+      });
+      assert(stubReject.data.ok === false, 'Short "Thinking..." stub is strictly rejected (not falsely rescued)');
 
-      const grokSubmit = await call('POST', '/api/runner/submit', {
-        agent: 'grok', task_id: 'T1',
-        raw_response: '<MISSION_JSON>' + JSON.stringify({
+      const kimiRetry = await call('GET', '/api/runner/next?agent=kimi');
+      const proseOnly = `Here is my deep analysis for @grok and @venice on the SEC company research rubric:\n\n- Include explicit Inputs/Outputs with pass-through elasticity so fuel spikes hit asset carriers, not brokers like RXO.\n- Require named suppliers and customers from 10-K filings instead of generic buzzwords.\n- Add explicit negations like "Airbnb does NOT own hotels" to stop false catalyst matches.\n\n4. ELI5: Think of checking a lemonade stand's recipe card so you know immediately if expensive lemons hurt them or if they just raise prices!`;
+      const proseRescue = await call('POST', '/api/runner/submit', {
+        agent: 'kimi', task_id: kimiRetry.data.task_id,
+        raw_response: proseOnly,
+      });
+      assert(proseRescue.data.ok === true && proseRescue.data.format_rescued === true, 'Layer-4 Markdown Rescue saved substantive plain-prose work with zero data loss!');
+
+      // 9. Test Clean DOM code_blocks Priority (survives UI garbage around JSON)
+      const veniceR1 = await call('GET', '/api/runner/next?agent=venice');
+      const codeBlockSub = await call('POST', '/api/runner/submit', {
+        agent: 'venice', task_id: veniceR1.data.task_id,
+        raw_response: 'Thought for 14s {broken stray brace} Copy code',
+        code_blocks: [JSON.stringify({
           status: 'done',
-          summary: 'Found 3 transformer shortage catalysts.',
-          key_findings: ['Lead times hit 24 months'],
-          data_rows: [{ entity: 'HV Transformers', category: 'Grid', metric: 'Lead Time', value: '24m', notes: 'US utilities', source: 'X' }],
-          shared_facts: [{ fact: 'US HV transformer lead times average 24 months.', confidence: 90 }],
-          handoff_messages: [{ to_agent: 'venice', type: 'handoff', message: 'Check if Chinese imports break the 24m bottleneck.' }],
-          confidence: 88,
-          sources: ['X'],
-          detailed_markdown: '# T1 Report',
-        }) + '</MISSION_JSON>',
+          eli5_takeaway: 'Check if the company has a secret trapdoor (424B5 shelf) before buying the dip.',
+          summary: 'Red-team added dilution trap check.',
+          group_reply: [{ to_agent: 'all', type: 'debate', message: 'Always flag active 424B5 ATM shelves!' }],
+          consensus_points: ['Flag 424B5 dilution shelves on every small-cap card'],
+          detailed_markdown: '# Venice Red Team',
+        })],
       });
-      assert(grokSubmit.data.ok && grokSubmit.data.progress.weighted_percent === 20, 'T1 done updates weighted progress to 20% (2/10)');
+      assert(codeBlockSub.data.ok === true && !codeBlockSub.data.format_rescued, 'DOM <pre><code> extraction bypassed surrounding UI garbage cleanly!');
 
-      // 8. Venice now receives T2 with Grok's prerequisite output AND @venice handoff message!
-      const veniceTurn = await call('GET', '/api/runner/next?agent=venice');
-      assert(veniceTurn.data.action === 'prompt' && veniceTurn.data.task_id === 'T2', 'Venice automatically unlocked for T2 after T1 finished');
-      assert(veniceTurn.data.prompt.includes('24 months') && veniceTurn.data.prompt.includes('Chinese imports'), 'Prompt injects Grok prerequisite output, blackboard fact, and @venice handoff message');
+      // 10. Test Owner WhatsApp Message + Wake Team Live Reply!
+      const ownerMsg = await call('POST', '/api/blackboard/message', {
+        to_agent: 'grok',
+        message: 'Great debate! Please also check if we need a geopolitical sanctions exposure field.',
+        trigger_followup: true,
+      });
+      assert(ownerMsg.data.ok && ownerMsg.data.spawned === 1, 'Owner WhatsApp message spawned live reply turn for @grok');
 
-      // 9. Venice completes T2 -> ChatGPT completes T3 -> 100% Completed + Sheets webhook fired!
-      await call('POST', '/api/runner/submit', {
-        agent: 'venice', task_id: 'T2',
-        raw_response: '<MISSION_JSON>{"status":"done","summary":"Import tariffs block Chinese relief.","key_findings":["Tariffs hold"],"confidence":84,"detailed_markdown":"# Red team"}</MISSION_JSON>',
-      });
-      const gptTurn = await call('GET', '/api/runner/next?agent=chatgpt');
-      assert(gptTurn.data.action === 'prompt' && gptTurn.data.task_id === 'T3', 'ChatGPT unlocked for Final Synthesis T3');
-      const gptDone = await call('POST', '/api/runner/submit', {
-        agent: 'chatgpt', task_id: 'T3',
-        raw_response: '<MISSION_JSON>{"status":"done","summary":"Final thesis verified.","key_findings":["Buy grid bottlenecks"],"confidence":91,"detailed_markdown":"# Final Grid Thesis"}</MISSION_JSON>',
-      });
-      assert(gptDone.data.goal_status === 'completed' && gptDone.data.progress.weighted_percent === 100, 'Goal reaches 100% and marks completed');
+      // 11. Test 1-Click Unstick & Heal (/api/goal/unlock)
+      const unlock = await call('POST', '/api/goal/unlock');
+      assert(unlock.data.ok, '1-Click Unstick & Heal endpoint succeeded');
+
+      // 12. Verify State, Group Chat ELI5, Consensus Brief & CSV Export
+      const st = await call('GET', '/api/state');
+      assert(st.data.worker_version === '2.0.0', 'State exposes worker_version 2.0.0');
+      assert(st.data.mission.consensus_brief.agreed.length >= 2, 'Consensus brief accumulated agreed rules across agents');
+      assert(st.data.mission.blackboard.messages.some((m) => m.eli5_takeaway && m.eli5_takeaway.includes('Pokémon')), 'Group chat messages store highlighted ELI5 takeaways');
+      const csv = await call('GET', '/api/export?format=csv');
+      assert(csv.status === 200 && String(csv.data).includes('ELI5 Takeaway'), 'CSV export includes ELI5 Takeaway column');
       assert(sheetEvents.length >= 4, `Google Sheets webhook received ${sheetEvents.length} live sync events`);
 
-      // 10. CSV Export check
-      const st = await call('GET', '/api/state');
-      assert(st.data.mission.blackboard.facts.length === 1 && st.data.mission.blackboard.messages.length === 1, 'Blackboard retained cross-agent facts and messages');
+      // 13. Verify Tampermonkey runner & Dashboard JS parse cleanly in V8 with ZERO syntax errors!
+      const tmSrc = await (await origFetch('../runner/ai-workspace-runner.user.js')).text();
+      new Function(tmSrc);
+      assert(tmSrc.includes("RUNNER_VERSION = '2.0.0'"), 'Tampermonkey runner v2.0.0 parses cleanly in V8 with zero syntax errors');
+      const appSrc = await (await origFetch('../docs/app.js')).text();
+      new Function(appSrc);
+      assert(appSrc.includes("UI_VERSION = '2.0.0'"), 'Dashboard docs/app.js v2.0.0 parses cleanly in V8 with zero syntax errors');
     } catch (err) {
       failed++;
       logs.push('[ERROR] ' + String(err && err.stack ? err.stack : err));

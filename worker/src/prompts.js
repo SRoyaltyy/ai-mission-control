@@ -1,4 +1,4 @@
-// Prompt builders (DAG planner + multi-agent execution) and fault-tolerant JSON extractor
+// Prompt builders (Consensus DAG + Live Group-Chat), 4-layer fault-tolerant JSON extractor & Markdown rescue
 import { AGENT_REGISTRY } from './agents.js';
 
 export function buildPlanningPrompt(mission, enabledAgentIds) {
@@ -8,42 +8,42 @@ export function buildPlanningPrompt(mission, enabledAgentIds) {
   }).join('\n');
 
   const retryNote = mission.last_validation_error
-    ? `\nPREVIOUS PLAN WAS REJECTED WITH ERROR:\n${mission.last_validation_error}\nFix this exact issue in your new plan.\n`
+    ? `\nPREVIOUS PLAN WAS REJECTED:\n${mission.last_validation_error}\nFix this exact issue and return ONLY valid JSON.\n`
     : '';
 
   return [
-    'You are the Lead Architect of a collaborative multi-AI workspace.',
-    'Think deeply about the user goal and decompose it into a Directed Acyclic Graph (DAG) of prerequisite subtasks.',
-    'If Task A requires findings from Task B and Task C first, and Task B requires prerequisite Task D first, encode those exact dependencies in "depends_on".',
+    'You are the Lead Moderator of a live collaborative multi-AI group chat (like a WhatsApp brainstorm room).',
+    'Decompose the user goal into a crisp, multi-round Directed Acyclic Graph (DAG) where agents align first, propose ideas in parallel, actively debate each other, and lock in one ELI5 consensus blueprint.',
     '',
     `USER GOAL TITLE: ${mission.title}`,
     `USER GOAL OBJECTIVE:\n${mission.objective}`,
     mission.context ? `ADDITIONAL CONSTRAINTS / CONTEXT:\n${mission.context}` : '',
     '',
-    'AVAILABLE AI AGENTS (assign each subtask to the best-fit agent ID, or "any"):',
+    'AVAILABLE ONLINE/ENABLED AGENTS (use ONLY these IDs, or "any"):',
     fleetLines,
     retryNote,
     'PLANNING RULES:',
-    '1. Create between 4 and 15 concrete, non-overlapping subtasks.',
-    '2. Root prerequisites MUST have "depends_on": [].',
-    '3. Later tasks list exact prerequisite task IDs in "depends_on" (no circular dependencies!).',
-    '4. Include at least one contrarian/red-team critique subtask (ideally assigned to "venice") before the final synthesis when appropriate.',
-    '5. End with a final synthesis task that depends on all terminal analysis branches and produces the cohesive answer.',
-    '6. Assign each task an integer "weight" from 1 (quick) to 5 (heavy) so progress % reflects true effort.',
+    '1. Create 4 to 10 concrete, concise subtasks arranged in 3–4 rounds (avoid bloated plans!).',
+    '2. Round 0 (depends_on: []): One fast Alignment task that defines shared terms, exact scope, and ELI5 framing so every agent interprets the goal the same way.',
+    '3. Round 1: Parallel specialist brainstorm tasks (depends_on: ["T1"]) assigned across different available agents.',
+    '4. Round 2: Live debate & red-team refinement round where agents critique each other\'s Round 1 ideas and resolve disagreements.',
+    '5. Final Round: One synthesis task depending on all terminal branches that locks the final consensus + 5-part ELI5 summary.',
+    '6. Keep every task focused so each AI replies cleanly in 1–2 minutes. Assign integer "weight" from 1 to 5.',
     '',
-    'Return ONLY valid JSON inside a single ```json code block (do NOT use XML/HTML tags, which web chat renderers strip):',
+    'OUTPUT FORMAT (STRICT — NO EXTRA CHATTER OUTSIDE THE JSON BLOCK):',
+    'Return ONLY a single valid ```json code block matching this exact schema:',
     '```json',
     JSON.stringify({
-      plan_summary: '2-3 sentence overview of the dependency strategy and how agents collaborate',
+      plan_summary: '2-3 sentence overview of how the team will align, debate, and reach ELI5 consensus',
       tasks: [
         {
           id: 'T1',
-          title: 'Short imperative title',
-          description: 'Exact research/analysis instructions and expected facts/metrics',
+          title: 'Align goal scope, definitions & ELI5 baseline',
+          description: 'Define exact terms, success criteria, and what is in/out of scope so all peers share one consensus.',
           depends_on: [],
           assigned_agent: enabledAgentIds[0] || 'any',
-          deliverable_type: 'research',
-          acceptance_criteria: 'What makes this subtask complete and verifiable',
+          deliverable_type: 'alignment',
+          acceptance_criteria: 'Shared scope, key terms, and ELI5 framing posted to group chat',
           weight: 2,
         },
       ],
@@ -52,141 +52,274 @@ export function buildPlanningPrompt(mission, enabledAgentIds) {
   ].filter(Boolean).join('\n');
 }
 
+export function buildFallbackGroupDag(mission, activeAgentIds = []) {
+  const basePool = activeAgentIds.length ? [...activeAgentIds] : ['kimi', 'grok', 'venice'];
+  const preferredLead = mission && mission.planner_agent && basePool.includes(mission.planner_agent)
+    ? mission.planner_agent
+    : basePool[0];
+  const pool = [preferredLead, ...basePool.filter((id) => id !== preferredLead)];
+  const lead = pool[0];
+  const tasks = [];
+
+  // Round 0: Goal Alignment & Shared Consensus Contract
+  tasks.push({
+    id: 'R0_ALIGN',
+    title: 'Lock shared goal scope, terms & ELI5 framing',
+    description: `Restate "${mission.title}" in crisp bullets: (1) exact problem to solve, (2) key terms defined simply, (3) what is IN scope vs OUT of scope, and (4) assign one distinct focus angle to each peer (${pool.map((x) => '@' + x).join(', ')}). Keep it tight so everyone starts on the exact same page!`,
+    depends_on: [],
+    assigned_agent: lead,
+    deliverable_type: 'alignment',
+    acceptance_criteria: 'Unambiguous scope, shared definitions, and ELI5 analogy posted to Live Group Chat.',
+    weight: 2,
+  });
+
+  // Round 1: Parallel Specialist Proposals (1 per active agent)
+  const r1Ids = [];
+  pool.forEach((agentId, idx) => {
+    const meta = AGENT_REGISTRY[agentId] || { role: 'Specialist', strengths: 'Analysis' };
+    const id = `R1_${idx + 1}`;
+    r1Ids.push(id);
+    tasks.push({
+      id,
+      title: `${meta.name || agentId}: Specialist proposal & concrete ideas`,
+      description: `Using R0_ALIGN's locked scope, contribute your strongest domain ideas as ${meta.role} (${meta.strengths}). Give concrete, actionable proposals (zero generic fluff), cite specifics, post 2-3 punchy bubbles to the Group Chat, and explain your main idea like I'm 5!`,
+      depends_on: ['R0_ALIGN'],
+      assigned_agent: agentId,
+      deliverable_type: 'proposal',
+      acceptance_criteria: 'Concrete specialist proposal + ELI5 story analogy + peer questions.',
+      weight: 3,
+    });
+  });
+
+  // Round 2: Live Cross-Examination & Idea Refinement (WhatsApp debate!)
+  const r2Ids = [];
+  const debaters = pool.length >= 2 ? pool : [lead];
+  debaters.forEach((agentId, idx) => {
+    const id = `R2_${idx + 1}`;
+    r2Ids.push(id);
+    const peers = pool.filter((p) => p !== agentId).map((p) => '@' + p).join(', ') || '@all';
+    tasks.push({
+      id,
+      title: `${(AGENT_REGISTRY[agentId] && AGENT_REGISTRY[agentId].name) || agentId}: Live debate, critique & refine peers`,
+      description: `Read EVERY peer's Round 1 chat bubbles (${peers}). Directly @mention your peers: (1) call out what you AGREE with and sharpen it, (2) challenge weak assumptions, blind spots, or over-complicated ideas, and (3) propose concrete upgrades so the group converges on a battle-tested design. Include a crisp ELI5 takeaway!`,
+      depends_on: r1Ids,
+      assigned_agent: agentId,
+      deliverable_type: 'debate',
+      acceptance_criteria: 'Direct peer @mentions with concrete critiques, merged upgrades, and ELI5 takeaway.',
+      weight: 3,
+    });
+  });
+
+  // Round 3: Final Consensus Lock & 5-Part ELI5 Master Blueprint
+  const synthAgent = pool.includes('kimi') ? 'kimi' : (pool.includes('chatgpt') ? 'chatgpt' : lead);
+  tasks.push({
+    id: 'R3_FINAL',
+    title: 'Final Consensus Blueprint & 5-Part ELI5 Deliverable',
+    description: 'Synthesize the entire Live Group Chat (R0 Alignment + R1 Proposals + R2 Debates + any human directives) into ONE unified, battle-tested final deliverable. Resolve every open disagreement explicitly, populate structured "data_rows" for Google Sheets, and write "detailed_markdown" in the 5-part ADHD/ELI5 format (0. Baseline Concepts, 1. Goal, 2. What Should Happen, 3. What Should Not Happen, 4. ELI5 story analogy).',
+    depends_on: r2Ids,
+    assigned_agent: synthAgent,
+    deliverable_type: 'final_report',
+    acceptance_criteria: 'Unified consensus deliverable resolving all debates, structured rows, and crystal-clear 5-part ELI5 summary.',
+    weight: 4,
+  });
+
+  return {
+    plan_summary: `Auto-structured 4-round Live Group Discussion across ${pool.map((x) => '@' + x).join(', ')}: Alignment Lock (R0) → Parallel Proposals (R1) → Live Peer Debate (R2) → Final ELI5 Consensus Blueprint (R3).`,
+    tasks,
+  };
+}
+
 export function buildExecutionPrompt(mission, task, agentId) {
   const agent = AGENT_REGISTRY[agentId] || { name: agentId, role: 'Workspace Agent', strengths: '' };
-  const taskMap = new Map(mission.tasks.map((t) => [t.id, t]));
+  const taskMap = new Map((mission.tasks || []).map((t) => [t.id, t]));
 
-  const prereqBlocks = task.depends_on.map((depId) => {
+  const prereqBlocks = (task.depends_on || []).map((depId) => {
     const dep = taskMap.get(depId);
     if (!dep || !dep.output) return `- ${depId}: (no output recorded)`;
     const out = dep.output;
-    const findings = Array.isArray(out.key_findings) ? out.key_findings.slice(0, 8).join('\n    * ') : '';
-    const risks = Array.isArray(out.risks_or_gaps) ? out.risks_or_gaps.slice(0, 5).join('\n    * ') : '';
+    const findings = Array.isArray(out.key_findings) ? out.key_findings.slice(0, 6).join('\n    * ') : '';
+    const risks = Array.isArray(out.risks_or_gaps) ? out.risks_or_gaps.slice(0, 4).join('\n    * ') : '';
     return [
-      `### Prerequisite ${dep.id}: ${dep.title} (completed by ${dep.completed_by || dep.assigned_agent})`,
+      `### Prerequisite ${dep.id}: ${dep.title} (by @${dep.completed_by || dep.assigned_agent})`,
+      out.eli5_takeaway ? `ELI5: ${out.eli5_takeaway}` : '',
       `Summary: ${out.summary || ''}`,
       findings ? `Key Findings:\n    * ${findings}` : '',
       risks ? `Risks/Gaps:\n    * ${risks}` : '',
       Array.isArray(out.data_rows) && out.data_rows.length
-        ? `Structured Data Rows (${out.data_rows.length}): ${JSON.stringify(out.data_rows.slice(0, 12))}`
+        ? `Data Rows (${out.data_rows.length}): ${JSON.stringify(out.data_rows.slice(0, 8))}`
         : '',
     ].filter(Boolean).join('\n');
   });
 
   const bb = mission.blackboard || { facts: [], messages: [] };
-  const recentFacts = (bb.facts || []).slice(-15)
-    .map((f) => `- [${f.by_agent}/${f.task_id}] (${f.confidence || 80}%): ${f.fact}`)
+  const consensus = mission.consensus_brief || { agreed: [], open_debates: [] };
+
+  const consensusBlock = (consensus.agreed && consensus.agreed.length) || (consensus.open_debates && consensus.open_debates.length)
+    ? [
+        'PINNED TEAM CONSENSUS BRIEF (STAY ALIGNED WITH THIS!):',
+        consensus.agreed && consensus.agreed.length
+          ? 'Agreed so far:\n' + consensus.agreed.slice(-10).map((x) => `  ✓ ${x}`).join('\n')
+          : '',
+        consensus.open_debates && consensus.open_debates.length
+          ? 'Open debates to resolve:\n' + consensus.open_debates.slice(-6).map((x) => `  ? ${x}`).join('\n')
+          : '',
+      ].filter(Boolean).join('\n')
+    : '';
+
+  const recentFacts = (bb.facts || []).slice(-12)
+    .map((f) => `- [@${f.by_agent}/${f.task_id}] (${f.confidence || 80}%): ${f.fact}`)
     .join('\n');
 
-  const relevantMsgs = (bb.messages || [])
-    .filter((m) => m.to_agent === agentId || m.to_agent === 'all')
-    .slice(-10)
-    .map((m) => `- From @${m.from_agent} (${m.type || 'handoff'}, ${m.task_id || 'workspace'}): ${m.message}`)
+  // FULL Group Chat transcript (WhatsApp style — everyone sees everyone's messages!)
+  const fullGroupChat = (bb.messages || []).slice(-18)
+    .map((m) => {
+      const eli5Part = m.eli5_takeaway ? ` [ELI5: ${m.eli5_takeaway}]` : '';
+      return `- @${m.from_agent} → @${m.to_agent} (${m.type || 'chat'}, ${m.task_id || 'group'}): ${m.message}${eli5Part}`;
+    })
     .join('\n');
 
-  const downstreamTasks = mission.tasks
-    .filter((t) => t.depends_on.includes(task.id))
-    .map((t) => `- ${t.id} ("${t.title}", assigned to @${t.assigned_agent})`)
+  const downstreamTasks = (mission.tasks || [])
+    .filter((t) => (t.depends_on || []).includes(task.id))
+    .map((t) => `- ${t.id} ("${t.title}", @${t.assigned_agent})`)
     .join('\n');
 
   const retryNote = task.last_error
-    ? `\nPREVIOUS ATTEMPT ERROR: ${task.last_error}\nPlease ensure your output is valid JSON inside <MISSION_JSON>...</MISSION_JSON>.\n`
+    ? `\nPREVIOUS ATTEMPT FAILED: ${task.last_error}\nFix this by returning clean, valid JSON inside a single \`\`\`json code block (escape all quotes & newlines inside strings!).\n`
     : '';
 
   return [
-    `You are @${agentId} (${agent.name} — ${agent.role}) inside a shared multi-AI workspace.`,
+    `You are @${agentId} (${agent.name} — ${agent.role}) inside a LIVE multi-AI WhatsApp-style group workspace.`,
     `Your specialty: ${agent.strengths}`,
     '',
     `OVERALL GOAL: ${mission.title}`,
     `GOAL OBJECTIVE: ${mission.objective}`,
     mission.context ? `CONSTRAINTS: ${mission.context}` : '',
     '',
-    `YOUR ASSIGNED SUBTASK: [${task.id}] ${task.title}`,
+    consensusBlock,
+    `YOUR CURRENT TURN: [${task.id}] ${task.title}`,
     `INSTRUCTIONS: ${task.description}`,
-    `DELIVERABLE TYPE: ${task.deliverable_type}`,
     `ACCEPTANCE CRITERIA: ${task.acceptance_criteria}`,
     '',
     prereqBlocks.length
       ? `COMPLETED PREREQUISITE INPUTS:\n${prereqBlocks.join('\n\n')}`
-      : 'COMPLETED PREREQUISITE INPUTS: None (this is a root prerequisite task).',
+      : 'COMPLETED PREREQUISITE INPUTS: None (opening turn).',
     '',
-    recentFacts ? `SHARED WORKSPACE BLACKBOARD FACTS:\n${recentFacts}` : '',
-    relevantMsgs ? `MESSAGES FOR YOU (@${agentId} / @all):\n${relevantMsgs}` : '',
-    downstreamTasks ? `DOWNSTREAM TASKS WAITING ON YOUR OUTPUT:\n${downstreamTasks}` : '',
+    fullGroupChat ? `LIVE GROUP CHAT HISTORY (READ ALL PEERS BEFORE REPLYING!):\n${fullGroupChat}` : '',
+    recentFacts ? `SHARED WORKSPACE FACTS:\n${recentFacts}` : '',
+    downstreamTasks ? `NEXT TURNS WAITING ON YOU:\n${downstreamTasks}` : '',
     retryNote,
-    'COLLABORATION RULES:',
-    '1. Build directly on prerequisite outputs and blackboard facts — do not repeat work already done.',
-    '2. Populate "data_rows" with clean tabular records whenever you extract metrics, comparisons, entities, or scores (these go directly into Google Sheets!).',
-    '3. Populate "shared_facts" with 2-5 concise, high-signal facts other AIs should know.',
-    '4. Populate "handoff_messages" to pass tips, warnings, or critique requests to downstream agents (e.g., to_agent: "venice", "chatgpt", "kimi", "gemini", "grok", or "all").',
-    '5. ONLY if you discover a critical missing prerequisite that MUST be done first, return {"status":"needs_prerequisites","reason":"...","prerequisites":[...]} (max 2). Otherwise return {"status":"done", ...}.',
+    'LIVE GROUP COLLABORATION RULES:',
+    '1. Read the Pinned Consensus Brief and Live Group Chat carefully so you stay aligned and build on peers (never repeat solved work!).',
+    '2. Write "eli5_takeaway": 2-3 punchy sentences explaining your contribution like I\'m 5 using an everyday story analogy (so the human owner grasps it in 3 seconds!).',
+    '3. Write "group_reply": 1–3 lively, direct chat bubbles addressing peers ("@kimi", "@grok", "@venice", "@gemini", "@chatgpt", or "@all") — agree, critique, ask sharp questions, or refine their idea!',
+    '4. Update "consensus_points" (what the team now agrees on) and "open_disagreements" (anything still unsettled).',
+    '5. Keep your JSON compact and valid — escape newlines as \\n and avoid raw double quotes inside strings!',
     '',
-    'Return ONLY valid JSON inside a single ```json code block (do NOT wrap in XML/HTML tags; escape newlines as \\n inside strings):',
+    'OUTPUT FORMAT (STRICT — RETURN ONLY THIS SINGLE ```json CODE BLOCK):',
     '```json',
     JSON.stringify({
       status: 'done',
-      summary: 'Concise 3-5 sentence executive summary for downstream AIs and Google Sheets',
-      key_findings: ['Finding 1 with specifics', 'Finding 2'],
-      data_rows: [
-        { entity: 'Example Entity', category: 'Category', metric: 'Metric Name', value: 'Value', notes: 'Context', source: 'URL or citation' },
+      eli5_takeaway: 'Plain-English 5-year-old story analogy explaining your key insight in 2-3 sentences',
+      summary: 'Concise 3-4 sentence executive summary for peers and Google Sheets',
+      key_findings: ['Specific concrete point 1', 'Specific concrete point 2'],
+      consensus_points: ['Agreed rule or decision 1'],
+      open_disagreements: ['Unresolved debate for peers to settle (or empty list)'],
+      group_reply: [
+        { to_agent: 'all', type: 'debate', message: 'Direct conversational message reacting to peers and pushing the idea forward' },
       ],
       shared_facts: [{ fact: 'High-signal verified fact for the shared blackboard', confidence: 85 }],
-      handoff_messages: [{ to_agent: 'all', type: 'handoff', message: 'Key guidance or claim for downstream agents to verify' }],
-      risks_or_gaps: ['Uncertainty or blind spot'],
+      data_rows: [
+        { entity: 'Item/Field', category: 'Category', metric: 'Metric', value: 'Value', notes: 'Why it matters', source: 'Reference' },
+      ],
+      risks_or_gaps: ['Key risk or blind spot'],
       confidence: 85,
-      sources: ['Source 1'],
-      detailed_markdown: 'Full structured markdown write-up for human review',
+      sources: ['Source or peer task ID'],
+      detailed_markdown: '0. BASELINE CONCEPTS:\\n- ...\\n1. GOAL:\\n- ...\\n2. WHAT SHOULD HAPPEN:\\n- ...\\n3. WHAT SHOULD NOT HAPPEN:\\n- ...\\n4. ELI5:\\n- Everyday analogy...',
     }, null, 2),
     '```',
   ].filter(Boolean).join('\n');
 }
 
-function repairJsonString(str) {
-  // Escape literal unescaped newlines/tabs inside double-quoted JSON strings & strip trailing commas
-  let out = '', inStr = false, esc = false;
+// --- 4-Layer Indestructible JSON Repair & Extraction Engine ---
+
+export function repairJsonString(raw) {
+  let str = String(raw || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    // Replace curly/smart quotes with straight quotes
+    .replace(/[\u201C\u201D\u201E\u201F\u2033]/g, '"')
+    .replace(/[\u2018\u2019\u201A\u201B\u2032]/g, "'");
+
+  // Single-pass state machine: escape literal newlines/tabs in strings, strip // line comments outside strings, track open brackets
+  let out = '';
+  let inStr = false;
+  let esc = false;
+  const stack = [];
+
   for (let i = 0; i < str.length; i++) {
     const ch = str[i];
-    if (esc) { out += ch; esc = false; continue; }
-    if (ch === '\\' && inStr) { out += ch; esc = true; continue; }
-    if (ch === '"') { inStr = !inStr; out += ch; continue; }
-    if (inStr && ch === '\n') { out += '\\n'; continue; }
-    if (inStr && ch === '\r') { continue; }
-    if (inStr && ch === '\t') { out += '\\t'; continue; }
+    const next = str[i + 1];
+
+    if (esc) {
+      // Fix invalid JSON escape sequences like \' or \a -> keep character safely
+      if ('"\\/bfnrtu'.includes(ch)) {
+        out += ch;
+      } else {
+        out = out.slice(0, -1) + ch;
+      }
+      esc = false;
+      continue;
+    }
+
+    if (inStr) {
+      if (ch === '\\') { out += ch; esc = true; continue; }
+      if (ch === '"') { inStr = false; out += ch; continue; }
+      if (ch === '\n') { out += '\\n'; continue; }
+      if (ch === '\r') { continue; }
+      if (ch === '\t') { out += '\\t'; continue; }
+      // Strip raw control chars < 0x20
+      if (ch.charCodeAt(0) < 32) { continue; }
+      out += ch;
+      continue;
+    }
+
+    // Outside string: strip // single-line comments & /* ... */ comments
+    if (ch === '/' && next === '/') {
+      while (i < str.length && str[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < str.length - 1 && !(str[i] === '*' && str[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+
+    if (ch === '{' || ch === '[') stack.push(ch);
+    else if (ch === '}' && stack[stack.length - 1] === '{') stack.pop();
+    else if (ch === ']' && stack[stack.length - 1] === '[') stack.pop();
+
     out += ch;
+  }
+
+  // Auto-close truncated JSON if AI hit output limit mid-response
+  if (inStr) out += '"';
+  out = out.replace(/,\s*([}\]])/g, '$1').replace(/,\s*$/, '');
+  while (stack.length) {
+    const opener = stack.pop();
+    out += opener === '{' ? '}' : ']';
   }
   return out.replace(/,\s*([}\]])/g, '$1');
 }
 
-export function extractJsonPayload(rawText) {
-  const text = String(rawText || '').trim();
-  if (!text) return { ok: false, error: 'Empty response from agent.' };
-
-  const candidates = [];
-
-  // 1. Explicit <MISSION_JSON>...</MISSION_JSON> tags (prefer the LAST match in case model echoed template)
-  const tagMatches = [...text.matchAll(/<MISSION_JSON>\s*([\s\S]*?)\s*<\/MISSION_JSON>/gi)];
-  for (let i = tagMatches.length - 1; i >= 0; i--) {
-    candidates.push(tagMatches[i][1]);
-  }
-
-  // 2. Markdown ```json ... ``` blocks (last first)
-  const fenceMatches = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)];
-  for (let i = fenceMatches.length - 1; i >= 0; i--) {
-    candidates.push(fenceMatches[i][1]);
-  }
-
-  // 3. Raw text itself
-  candidates.push(text);
-
-  // 4. Outermost {...} slice
-  const firstBrace = text.indexOf('{');
-  const lastBrace = text.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    candidates.push(text.slice(firstBrace, lastBrace + 1));
-  }
-
-  // 5. Balanced top-level {...} blocks (last first — survives "json Copy {...} Note: {x}" in innerText!)
-  const balanced = [];
+function findBalancedObjects(text) {
+  const found = [];
   let depth = 0, inStr = false, esc = false, startIdx = -1;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -200,21 +333,66 @@ export function extractJsonPayload(rawText) {
     } else if (ch === '}' && depth > 0) {
       depth--;
       if (depth === 0 && startIdx !== -1) {
-        balanced.push(text.slice(startIdx, i + 1));
+        found.push(text.slice(startIdx, i + 1));
         startIdx = -1;
       }
     }
   }
+  return found;
+}
+
+export function extractJsonPayload(rawText, codeBlocks = []) {
+  const text = String(rawText || '').trim();
+  const blocks = Array.isArray(codeBlocks) ? codeBlocks.filter((b) => typeof b === 'string' && b.trim()) : [];
+  if (!text && !blocks.length) return { ok: false, error: 'Empty response from agent.' };
+
+  const candidates = [];
+
+  // 1. Clean <pre><code> blocks extracted directly from DOM (zero UI chrome!) — last first
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    candidates.push(blocks[i]);
+  }
+
+  // 2. Explicit <MISSION_JSON>...</MISSION_JSON> tags (backwards compatible, last first)
+  const tagMatches = [...text.matchAll(/<MISSION_JSON>\s*([\s\S]*?)\s*<\/MISSION_JSON>/gi)];
+  for (let i = tagMatches.length - 1; i >= 0; i--) {
+    candidates.push(tagMatches[i][1]);
+  }
+
+  // 3. Markdown ```json ... ``` fenced blocks (last first)
+  const fenceMatches = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)];
+  for (let i = fenceMatches.length - 1; i >= 0; i--) {
+    candidates.push(fenceMatches[i][1]);
+  }
+
+  // 4. Balanced top-level {...} objects (last first — survives "json Copy {...} Note: {x}")
+  const balanced = findBalancedObjects(text);
   for (let i = balanced.length - 1; i >= 0; i--) {
     candidates.push(balanced[i]);
   }
 
+  // 5. Raw text & outermost {...} slice (handles truncated JSON missing closing brace!)
+  candidates.push(text);
+  const firstBrace = text.indexOf('{');
+  const lastBrace = text.lastIndexOf('}');
+  if (firstBrace !== -1) {
+    if (lastBrace > firstBrace) candidates.push(text.slice(firstBrace, lastBrace + 1));
+    candidates.push(text.slice(firstBrace));
+  }
+
   for (const cand of candidates) {
-    const cleaned = cand.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+    const cleaned = String(cand || '')
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .replace(/^json\s*\n\s*copy(?:\s+code)?\s*\n/i, '')
+      .trim();
+    if (!cleaned || !cleaned.includes('{')) continue;
+
     for (const attempt of [cleaned, repairJsonString(cleaned)]) {
       try {
         const parsed = JSON.parse(attempt);
-        if (parsed && typeof parsed === 'object') {
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           return { ok: true, data: parsed };
         }
       } catch (_) {
@@ -224,4 +402,117 @@ export function extractJsonPayload(rawText) {
   }
 
   return { ok: false, error: 'Could not parse valid JSON from agent response. Wrap JSON in a ```json code block.' };
+}
+
+export function normalizePlanData(data) {
+  if (!data || typeof data !== 'object') return { plan_summary: '', tasks: [] };
+  const rawTasks = data.tasks || data.subtasks || data.steps || data.plan || data.dag || [];
+  const summary = data.plan_summary || data.summary || data.strategy || data.overview || '';
+  return {
+    plan_summary: String(summary || '').trim(),
+    tasks: Array.isArray(rawTasks) ? rawTasks : [],
+  };
+}
+
+export function normalizeExecutionData(data) {
+  if (!data || typeof data !== 'object') return {};
+  const summary = data.summary || data.executive_summary || data.tldr || data.answer || data.response || '';
+  const eli5 = data.eli5_takeaway || data.eli5 || data.simple_explanation || data.eli5_summary || '';
+  const detailed = data.detailed_markdown || data.details || data.analysis || data.content || data.markdown || '';
+  const rawMsgs = data.group_reply || data.handoff_messages || data.messages || data.chat_messages || data.group_messages || [];
+  const rawFacts = data.shared_facts || data.facts || data.key_facts || [];
+  const rawFindings = data.key_findings || data.findings || data.highlights || data.bullets || [];
+  const rawConsensus = data.consensus_points || data.agreed || data.agreements || [];
+  const rawDisagreements = data.open_disagreements || data.disagreements || data.open_questions || [];
+
+  return {
+    status: data.status || 'done',
+    reason: data.reason || '',
+    prerequisites: Array.isArray(data.prerequisites) ? data.prerequisites : [],
+    eli5_takeaway: String(eli5 || '').trim(),
+    summary: String(summary || '').trim(),
+    key_findings: Array.isArray(rawFindings) ? rawFindings.map((x) => typeof x === 'string' ? x : JSON.stringify(x)).filter(Boolean) : [],
+    consensus_points: Array.isArray(rawConsensus) ? rawConsensus.map(String).filter(Boolean) : [],
+    open_disagreements: Array.isArray(rawDisagreements) ? rawDisagreements.map(String).filter(Boolean) : [],
+    handoff_messages: Array.isArray(rawMsgs)
+      ? rawMsgs.map((m) => typeof m === 'string'
+          ? { to_agent: 'all', type: 'chat', message: m }
+          : {
+              to_agent: String(m?.to_agent || m?.to || 'all').toLowerCase().replace(/^@/, ''),
+              type: String(m?.type || 'chat'),
+              message: String(m?.message || m?.text || m?.content || '').trim(),
+            }).filter((m) => m.message)
+      : [],
+    shared_facts: Array.isArray(rawFacts) ? rawFacts : [],
+    data_rows: Array.isArray(data.data_rows) ? data.data_rows : [],
+    risks_or_gaps: Array.isArray(data.risks_or_gaps) ? data.risks_or_gaps.map(String).filter(Boolean) : [],
+    confidence: Number.isFinite(Number(data.confidence)) ? Number(data.confidence) : 80,
+    sources: Array.isArray(data.sources) ? data.sources.map(String).filter(Boolean) : [],
+    detailed_markdown: String(detailed || '').trim(),
+    format_rescued: Boolean(data.format_rescued),
+  };
+}
+
+export function isNonAnswerStub(rawText) {
+  const s = String(rawText || '').trim();
+  if (s.length < 120) return true;
+  if (/^(thinking|reasoning|searching|generating|loading|please wait|analyzing|thought for \d)/i.test(s) && s.length < 240) {
+    return true;
+  }
+  if (/^(error|something went wrong|network error|too many requests|rate limit|verify you are human)/i.test(s) && s.length < 300) {
+    return true;
+  }
+  return false;
+}
+
+// Layer 4 Rescue: Convert substantive plain-Markdown replies into valid structured output so NO good AI idea is ever lost!
+export function rescueMarkdownAsExecution(rawText, agentId, task) {
+  const text = String(rawText || '').trim();
+  if (isNonAnswerStub(text)) return null;
+
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const bullets = lines
+    .filter((l) => /^([-*•]|\d+[.)])\s+/.test(l))
+    .map((l) => l.replace(/^([-*•]|\d+[.)])\s+/, '').trim())
+    .filter((l) => l.length > 10)
+    .slice(0, 8);
+
+  // Try to locate an ELI5 section inside the prose
+  let eli5 = '';
+  const eli5Match = text.match(/(?:4\.\s*ELI5|ELI5)[:\s-]*([\s\S]{20,450}?)(?:\n\n|\n#|$)/i);
+  if (eli5Match) {
+    eli5 = eli5Match[1].replace(/\s+/g, ' ').trim().slice(0, 340);
+  }
+
+  // First meaningful paragraph for summary
+  const paragraphs = text.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim()).filter((p) => p.length > 30);
+  const summary = (paragraphs[0] || text.slice(0, 380)).slice(0, 420);
+  if (!eli5) eli5 = summary.slice(0, 260);
+
+  // Detect any @peer mentions to route conversational bubbles
+  const mentionMatches = [...text.matchAll(/@(kimi|grok|venice|gemini|chatgpt|all)\b/gi)].map((m) => m[1].toLowerCase());
+  const target = mentionMatches.find((m) => m !== agentId) || 'all';
+
+  return normalizeExecutionData({
+    status: 'done',
+    eli5_takeaway: eli5,
+    summary,
+    key_findings: bullets.length ? bullets : [summary.slice(0, 180)],
+    consensus_points: [],
+    open_disagreements: [],
+    group_reply: [
+      {
+        to_agent: target,
+        type: 'chat',
+        message: summary.slice(0, 380),
+      },
+    ],
+    shared_facts: bullets.slice(0, 3).map((b) => ({ fact: b.slice(0, 220), confidence: 75 })),
+    data_rows: [],
+    risks_or_gaps: ['Auto-rescued from plain Markdown response (agent omitted JSON wrapper).'],
+    confidence: 75,
+    sources: [`@${agentId} (${task ? task.id : 'turn'})`],
+    detailed_markdown: text.slice(0, 12000),
+    format_rescued: true,
+  });
 }

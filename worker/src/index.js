@@ -1,13 +1,14 @@
-// AI Mission Control — Multi-Agent Cloudflare Worker Hub
-import { AGENT_REGISTRY, AGENT_IDS, createDefaultAgentsState, isAgentValid, isAgentOnline } from './agents.js';
+// AI Mission Control — Multi-Agent Cloudflare Worker Hub (v2.0.0 Live Group-Chat & Self-Healing Edition)
+import { WORKER_VERSION, AGENT_REGISTRY, AGENT_IDS, PACING_PRESETS, createDefaultAgentsState, isAgentValid, isAgentOnline } from './agents.js';
 import { validateDagTasks, computeProgress, releaseStaleLeases, pickNextTaskForAgent, injectPrerequisites } from './dag.js';
-import { buildPlanningPrompt, buildExecutionPrompt, extractJsonPayload } from './prompts.js';
+import { buildPlanningPrompt, buildFallbackGroupDag, buildExecutionPrompt, extractJsonPayload, normalizePlanData, normalizeExecutionData, rescueMarkdownAsExecution } from './prompts.js';
 import { pushToSheets, buildTaskSheetPayload, buildGoalSheetPayload, buildResyncSheetPayload, missionToCsv } from './sheets.js';
 
 const KV_CURRENT = 'mission:current';
 const KV_AGENTS = 'mission:agents';
 const KV_HISTORY = 'mission:history';
-const HEARTBEAT_KV_THROTTLE_MS = 5 * 60 * 1000;
+const HEARTBEAT_KV_THROTTLE_MS = 3.5 * 60 * 1000;
+const PLAN_LEASE_TIMEOUT_MS = 10 * 60 * 1000;
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -39,7 +40,7 @@ function checkAuth(req, env) {
 function addLog(mission, level, text, agent = 'hub') {
   mission.logs = Array.isArray(mission.logs) ? mission.logs : [];
   mission.logs.unshift({ ts: new Date().toISOString(), level, agent, text });
-  if (mission.logs.length > 80) mission.logs.length = 80;
+  if (mission.logs.length > 100) mission.logs.length = 100;
 }
 
 function createEmptyMission(env) {
@@ -48,19 +49,23 @@ function createEmptyMission(env) {
     title: '',
     objective: '',
     context: '',
+    mode: 'group_chat', // group_chat | dag
     status: 'idle', // idle | planning | executing | paused | completed | error
-    planner_agent: 'chatgpt',
+    planner_agent: 'kimi',
     routing_policy: 'auto_fallback', // auto_fallback | strict
-    fresh_chat_every_turns: 1,
+    pacing_preset: 'balanced',
+    fresh_chat_every_turns: 4,
     sheet_url: env.DEFAULT_SHEET_URL || '',
     created_at: null,
     updated_at: new Date().toISOString(),
     plan_summary: '',
     plan_attempts: 0,
+    plan_failed_agents: [],
     plan_in_progress_by: null,
     plan_started_at: null,
     tasks: [],
     progress: computeProgress([]),
+    consensus_brief: { agreed: [], open_debates: [] },
     blackboard: { facts: [], messages: [] },
     last_validation_error: null,
     final_deliverable: null,
@@ -74,9 +79,15 @@ async function loadState(env) {
     env.MISSION_KV.get(KV_CURRENT, 'json'),
     env.MISSION_KV.get(KV_AGENTS, 'json'),
   ]);
-  const mission = missionRaw || createEmptyMission(env);
-  const agents = Object.assign(createDefaultAgentsState(), agentsRaw || {});
+  const mission = Object.assign(createEmptyMission(env), missionRaw || {});
+  const defaults = createDefaultAgentsState();
+  const agents = {};
+  for (const id of AGENT_IDS) {
+    agents[id] = Object.assign({}, defaults[id], (agentsRaw && agentsRaw[id]) || {});
+  }
   if (!mission.blackboard) mission.blackboard = { facts: [], messages: [] };
+  if (!mission.consensus_brief) mission.consensus_brief = { agreed: [], open_debates: [] };
+  if (!Array.isArray(mission.plan_failed_agents)) mission.plan_failed_agents = [];
   mission.progress = computeProgress(mission.tasks || []);
   return { mission, agents };
 }
@@ -92,8 +103,8 @@ async function saveAgents(env, agents) {
 }
 
 function randomBetween(min, max) {
-  const lo = Math.max(20, Number(min || 120));
-  const hi = Math.max(lo, Number(max || 240));
+  const lo = Math.max(15, Number(min || 50));
+  const hi = Math.max(lo, Number(max || 100));
   return Math.floor(lo + Math.random() * (hi - lo));
 }
 
@@ -109,6 +120,36 @@ function getEnabledAgentIds(agents) {
   return AGENT_IDS.filter((id) => agents[id] && agents[id].enabled);
 }
 
+function getOnlineEnabledAgentIds(agents, nowMs = Date.now()) {
+  const online = AGENT_IDS.filter((id) => isAgentOnline(agents[id], nowMs));
+  return online.length ? online : getEnabledAgentIds(agents);
+}
+
+function mergeUniqueStrings(targetArr, incomingArr, maxLen = 25) {
+  const set = new Set((targetArr || []).map((s) => String(s).trim()).filter(Boolean));
+  for (const item of (incomingArr || [])) {
+    const clean = String(item || '').trim();
+    if (clean) set.add(clean);
+  }
+  const out = [...set];
+  return out.length > maxLen ? out.slice(-maxLen) : out;
+}
+
+function activateFallbackGroupDag(mission, agents, reason) {
+  const pool = getOnlineEnabledAgentIds(agents);
+  const built = buildFallbackGroupDag(mission, pool);
+  const check = validateDagTasks(built.tasks, getEnabledAgentIds(agents));
+  if (!check.ok) return false;
+  mission.tasks = check.tasks;
+  mission.plan_summary = built.plan_summary;
+  mission.status = 'executing';
+  mission.plan_in_progress_by = null;
+  mission.plan_started_at = null;
+  mission.last_validation_error = null;
+  addLog(mission, 'info', `${reason} Launched ${check.tasks.length}-turn Live Group Discussion across ${pool.map((x) => '@' + x).join(', ')}.`, 'hub');
+  return true;
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -117,7 +158,7 @@ export default {
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
     if (path === '/' || path === '/api/health') {
-      return json({ ok: true, service: 'ai-mission-control', agents: AGENT_IDS, ts: new Date().toISOString() });
+      return json({ ok: true, service: 'ai-mission-control', version: WORKER_VERSION, agents: AGENT_IDS, ts: new Date().toISOString() });
     }
 
     const auth = checkAuth(request, env);
@@ -134,7 +175,14 @@ export default {
           is_online: isAgentOnline(agents[id], now),
           turns_last_hour: pruneRecentTurns(agents[id].turn_timestamps, now).length,
         }));
-        return json({ ok: true, mission, fleet, sheets_configured: Boolean(env.SHEETS_WEBHOOK_URL) });
+        return json({
+          ok: true,
+          worker_version: WORKER_VERSION,
+          pacing_presets: PACING_PRESETS,
+          mission,
+          fleet,
+          sheets_configured: Boolean(env.SHEETS_WEBHOOK_URL),
+        });
       }
 
       // GET /api/history
@@ -159,14 +207,14 @@ export default {
         return json({ ok: true, mission });
       }
 
-      // POST /api/goal — create/replace active goal
+      // POST /api/goal — create/replace active goal (supports instant Live Group Chat mode OR Architect DAG mode!)
       if (request.method === 'POST' && path === '/api/goal') {
         const body = await request.json();
         const title = String(body.title || '').trim();
         const objective = String(body.objective || '').trim();
         if (!title || !objective) return json({ ok: false, error: 'Both title and objective are required.' }, 400);
 
-        const { mission: prev } = await loadState(env);
+        const { mission: prev, agents } = await loadState(env);
         if (prev && prev.id) {
           const history = (await env.MISSION_KV.get(KV_HISTORY, 'json')) || [];
           history.unshift({
@@ -184,21 +232,30 @@ export default {
 
         const nowIso = new Date().toISOString();
         const goalId = `goal-${nowIso.slice(0, 10).replace(/-/g, '')}-${Math.random().toString(36).slice(2, 7)}`;
-        const planner = isAgentValid(body.planner_agent) ? body.planner_agent : 'chatgpt';
+        const mode = body.mode === 'dag' ? 'dag' : 'group_chat';
+        const onlinePool = getOnlineEnabledAgentIds(agents);
+        const planner = isAgentValid(body.planner_agent) ? body.planner_agent : (onlinePool[0] || 'kimi');
         const mission = createEmptyMission(env);
         Object.assign(mission, {
           id: goalId,
           title,
           objective,
           context: String(body.context || '').trim(),
+          mode,
           status: 'planning',
           planner_agent: planner,
           routing_policy: body.routing_policy === 'strict' ? 'strict' : 'auto_fallback',
-          fresh_chat_every_turns: Math.max(1, Number(body.fresh_chat_every_turns || 1)),
+          fresh_chat_every_turns: Math.max(1, Number(body.fresh_chat_every_turns || 4)),
           sheet_url: String(body.sheet_url || prev.sheet_url || env.DEFAULT_SHEET_URL || '').trim(),
           created_at: nowIso,
         });
-        addLog(mission, 'info', `Goal created: "${title}". Waiting for @${planner} to build prerequisite DAG.`);
+
+        if (mode === 'group_chat') {
+          activateFallbackGroupDag(mission, agents, `Goal "${title}" launched in Live Group Chat mode!`);
+        } else {
+          addLog(mission, 'info', `Goal created: "${title}". Waiting for @${planner} to build prerequisite DAG.`);
+        }
+
         await saveMission(env, mission);
         const sheetSync = await pushToSheets(env, buildGoalSheetPayload(mission, 'goal_updated'));
         return json({ ok: true, mission, sheet_sync: sheetSync });
@@ -214,6 +271,7 @@ export default {
         if (body.objective != null) mission.objective = String(body.objective).trim();
         if (body.context != null) mission.context = String(body.context).trim();
         if (body.sheet_url != null) mission.sheet_url = String(body.sheet_url).trim();
+        if (body.mode === 'group_chat' || body.mode === 'dag') mission.mode = body.mode;
         if (body.planner_agent && isAgentValid(body.planner_agent)) mission.planner_agent = body.planner_agent;
         if (body.routing_policy === 'strict' || body.routing_policy === 'auto_fallback') {
           mission.routing_policy = body.routing_policy;
@@ -226,21 +284,79 @@ export default {
         return json({ ok: true, mission });
       }
 
-      // POST /api/goal/replan
+      // POST /api/goal/replan — reset to planning OR instant Live Group Chat kickoff!
       if (request.method === 'POST' && path === '/api/goal/replan') {
-        const { mission } = await loadState(env);
+        const body = await request.json().catch(() => ({}));
+        const { mission, agents } = await loadState(env);
         if (!mission.id) return json({ ok: false, error: 'No active goal.' }, 400);
-        mission.status = 'planning';
         mission.tasks = [];
         mission.plan_summary = '';
         mission.plan_attempts = 0;
+        mission.plan_failed_agents = [];
         mission.plan_in_progress_by = null;
         mission.plan_started_at = null;
         mission.last_validation_error = null;
         mission.final_deliverable = null;
-        addLog(mission, 'warn', 'Goal reset to planning phase for fresh DAG decomposition.');
+
+        if (body.instant_group_chat || mission.mode === 'group_chat') {
+          mission.mode = 'group_chat';
+          activateFallbackGroupDag(mission, agents, 'Reset into instant Live Group Discussion!');
+        } else {
+          mission.status = 'planning';
+          addLog(mission, 'warn', 'Goal reset to planning phase for fresh DAG decomposition.');
+        }
         await saveMission(env, mission);
         return json({ ok: true, mission });
+      }
+
+      // POST /api/goal/unlock — 1-click self-repair to clear stuck leases, failed retries & stalled planning
+      if (request.method === 'POST' && path === '/api/goal/unlock') {
+        const { mission, agents } = await loadState(env);
+        if (!mission.id) return json({ ok: false, error: 'No active goal.' }, 400);
+        let unlocked = 0;
+        if (mission.plan_in_progress_by) {
+          mission.plan_in_progress_by = null;
+          mission.plan_started_at = null;
+          unlocked++;
+        }
+        mission.plan_failed_agents = [];
+        for (const t of (mission.tasks || [])) {
+          if (t.status === 'in_progress' || t.status === 'failed') {
+            t.status = 'pending';
+            t.started_at = null;
+            t.active_agent = null;
+            t.last_failed_by = null;
+            t.attempts = 0;
+            t.last_error = null;
+            unlocked++;
+          }
+        }
+        if (mission.status === 'planning' && !(mission.tasks || []).length) {
+          activateFallbackGroupDag(mission, agents, 'Unstick triggered instant Group Discussion!');
+        } else if (mission.status === 'error' || (mission.status === 'paused' && (mission.tasks || []).length)) {
+          mission.status = 'executing';
+        }
+        addLog(mission, 'info', `1-Click Self-Repair cleared ${unlocked} stuck/failed item(s).`, 'hub');
+        await saveMission(env, mission);
+        return json({ ok: true, unlocked, mission });
+      }
+
+      // PATCH /api/fleet/pacing — switch entire fleet between fast/balanced/gentle presets
+      if (request.method === 'PATCH' && path === '/api/fleet/pacing') {
+        const body = await request.json();
+        const presetKey = String(body.preset || 'balanced').toLowerCase();
+        const preset = PACING_PRESETS[presetKey];
+        if (!preset) return json({ ok: false, error: 'Unknown preset. Use fast, balanced, or gentle.' }, 400);
+        const { mission, agents } = await loadState(env);
+        for (const id of AGENT_IDS) {
+          agents[id].min_cooldown_sec = preset.min;
+          agents[id].max_cooldown_sec = preset.max;
+          agents[id].max_turns_per_hour = preset.maxPerHour;
+        }
+        mission.pacing_preset = presetKey;
+        addLog(mission, 'info', `Fleet pacing updated to "${preset.label}".`, 'hub');
+        await Promise.all([saveAgents(env, agents), saveMission(env, mission)]);
+        return json({ ok: true, preset: presetKey, agents });
       }
 
       // PATCH /api/agents/:id — toggle enabled or tweak pacing
@@ -251,7 +367,7 @@ export default {
         const { agents } = await loadState(env);
         const a = agents[agentId];
         if (typeof body.enabled === 'boolean') a.enabled = body.enabled;
-        if (Number.isFinite(Number(body.min_cooldown_sec))) a.min_cooldown_sec = Math.max(30, Number(body.min_cooldown_sec));
+        if (Number.isFinite(Number(body.min_cooldown_sec))) a.min_cooldown_sec = Math.max(15, Number(body.min_cooldown_sec));
         if (Number.isFinite(Number(body.max_cooldown_sec))) a.max_cooldown_sec = Math.max(a.min_cooldown_sec, Number(body.max_cooldown_sec));
         if (Number.isFinite(Number(body.max_turns_per_hour))) a.max_turns_per_hour = Math.max(1, Math.min(40, Number(body.max_turns_per_hour)));
         await saveAgents(env, agents);
@@ -272,8 +388,8 @@ export default {
           depends_on: Array.isArray(body.depends_on) ? body.depends_on : [],
           assigned_agent: body.assigned_agent || 'any',
           deliverable_type: body.deliverable_type || 'research',
-          acceptance_criteria: body.acceptance_criteria || 'Clear structured deliverable',
-          weight: Number(body.weight || 1),
+          acceptance_criteria: body.acceptance_criteria || 'Clear structured deliverable with ELI5 summary',
+          weight: Number(body.weight || 2),
           status: idx >= 0 ? (body.status || list[idx].status) : 'pending',
           attempts: idx >= 0 ? list[idx].attempts : 0,
           output: idx >= 0 ? list[idx].output : null,
@@ -284,7 +400,7 @@ export default {
         const check = validateDagTasks(list, getEnabledAgentIds(agents));
         if (!check.ok) return json({ ok: false, error: check.error }, 400);
         mission.tasks = check.tasks;
-        if (mission.status === 'completed' && mission.tasks.some((t) => t.status !== 'done')) {
+        if (mission.status === 'planning' || (mission.status === 'completed' && mission.tasks.some((t) => t.status !== 'done'))) {
           mission.status = 'executing';
         }
         addLog(mission, 'info', `${idx >= 0 ? 'Updated' : 'Added'} task ${entry.id} (@${entry.assigned_agent}).`);
@@ -300,6 +416,9 @@ export default {
         if (!task) return json({ ok: false, error: 'Task not found.' }, 404);
         task.status = 'pending';
         task.started_at = null;
+        task.active_agent = null;
+        task.last_failed_by = null;
+        task.attempts = 0;
         task.last_error = null;
         if (mission.status === 'completed' || mission.status === 'error') mission.status = 'executing';
         addLog(mission, 'info', `Task ${taskId} queued for retry.`);
@@ -307,26 +426,58 @@ export default {
         return json({ ok: true, mission });
       }
 
-      // POST /api/blackboard/message — user posts guidance to agents
+      // POST /api/blackboard/message — user posts live WhatsApp message (+ optional immediate team reply!)
       if (request.method === 'POST' && path === '/api/blackboard/message') {
         const body = await request.json();
-        const { mission } = await loadState(env);
+        const { mission, agents } = await loadState(env);
         if (!mission.id) return json({ ok: false, error: 'No active goal.' }, 400);
+        const rawTarget = String(body.to_agent || 'all').toLowerCase().replace(/^@/, '');
         const msg = {
           timestamp: new Date().toISOString(),
           from_agent: 'human',
-          to_agent: isAgentValid(body.to_agent) ? body.to_agent : 'all',
+          to_agent: AGENT_REGISTRY[rawTarget] ? rawTarget : 'all',
           type: 'directive',
-          task_id: body.task_id || '',
+          task_id: body.task_id || 'LIVE',
           message: String(body.message || '').trim(),
+          eli5_takeaway: '',
         };
         if (!msg.message) return json({ ok: false, error: 'Message cannot be empty.' }, 400);
         mission.blackboard.messages.push(msg);
-        if (mission.blackboard.messages.length > 80) mission.blackboard.messages.shift();
-        addLog(mission, 'info', `Human posted directive to @${msg.to_agent}.`, 'human');
+        if (mission.blackboard.messages.length > 120) mission.blackboard.messages.shift();
+
+        let spawned = 0;
+        if (body.trigger_followup) {
+          const targets = msg.to_agent === 'all' ? getOnlineEnabledAgentIds(agents) : [msg.to_agent];
+          const existingIds = new Set((mission.tasks || []).map((t) => t.id));
+          const list = [...(mission.tasks || [])];
+          targets.forEach((ag, idx) => {
+            let tid = `CHAT_${Date.now().toString(36).slice(-4).toUpperCase()}_${idx + 1}`;
+            while (existingIds.has(tid)) tid += 'X';
+            existingIds.add(tid);
+            list.push({
+              id: tid,
+              title: `Live reply to owner (@${ag})`,
+              description: `Respond directly to the owner's latest message in the Live Group Chat: "${msg.message}". Refine the group's ideas accordingly and explain your update like I'm 5!`,
+              depends_on: [],
+              assigned_agent: ag,
+              deliverable_type: 'chat_reply',
+              acceptance_criteria: 'Direct conversational response + ELI5 takeaway posted to Group Chat.',
+              weight: 1,
+              status: 'pending',
+            });
+            spawned++;
+          });
+          const check = validateDagTasks(list, getEnabledAgentIds(agents));
+          if (check.ok) {
+            mission.tasks = check.tasks;
+            mission.status = 'executing';
+          }
+        }
+
+        addLog(mission, 'info', `Owner posted to @${msg.to_agent}${spawned ? ` (woke ${spawned} agent(s) to reply!)` : ''}.`, 'human');
         await saveMission(env, mission);
         await pushToSheets(env, { event: 'message_posted', goal_id: mission.id, messages: [msg] });
-        return json({ ok: true, mission });
+        return json({ ok: true, spawned, mission });
       }
 
       // POST /api/sheets/resync
@@ -337,7 +488,7 @@ export default {
         return json({ ok: res.status === 'ok', sheet_sync: res });
       }
 
-      // POST /api/runner/heartbeat — KV-write throttled to stay on Cloudflare Free Tier
+      // POST /api/runner/heartbeat — KV-write throttled + version/DOM telemetry + instant unhealthy lock release
       if (request.method === 'POST' && path === '/api/runner/heartbeat') {
         const body = await request.json();
         const agentId = String(body.agent || '').toLowerCase();
@@ -347,12 +498,14 @@ export default {
         const a = agents[agentId];
         const nextStatus = String(body.status || 'online');
         const nextMsg = String(body.message || '').slice(0, 200);
+        const nextVer = body.runner_version ? String(body.runner_version).slice(0, 24) : a.runner_version;
         const now = Date.now();
         const lastKv = a.last_kv_heartbeat_at ? Date.parse(a.last_kv_heartbeat_at) : 0;
-        const statusChanged = a.status !== nextStatus || (nextStatus !== 'online' && a.status_message !== nextMsg);
+        const statusChanged = a.status !== nextStatus
+          || a.runner_version !== nextVer
+          || (nextStatus !== 'online' && a.status_message !== nextMsg);
         const isUnhealthy = ['dom_error', 'needs_login', 'rate_limited', 'offline'].includes(nextStatus);
 
-        // Self-repair: immediately release planning/task locks when an agent reports an error so auto_fallback acts in seconds!
         let releasedLock = false;
         if (isUnhealthy && mission && mission.id) {
           if (mission.status === 'planning' && mission.plan_in_progress_by === agentId) {
@@ -362,10 +515,12 @@ export default {
             releasedLock = true;
           }
           for (const t of (mission.tasks || [])) {
-            if (t.status === 'in_progress' && (t.assigned_agent === agentId || t.leased_to === agentId)) {
+            if (t.status === 'in_progress' && (t.active_agent === agentId || t.assigned_agent === agentId)) {
               t.status = 'pending';
               t.started_at = null;
-              t.last_error = `Auto-released on @${agentId} ${nextStatus}`;
+              t.active_agent = null;
+              t.last_failed_by = agentId;
+              t.last_error = `Auto-released on @${agentId} ${nextStatus}: ${nextMsg}`;
               addLog(mission, 'warn', `Auto-released [${t.id}] from @${agentId} (${nextStatus}) for instant fallback.`, agentId);
               releasedLock = true;
             }
@@ -376,12 +531,57 @@ export default {
         if (statusChanged || isUnhealthy || !lastKv || (now - lastKv) >= HEARTBEAT_KV_THROTTLE_MS) {
           a.status = nextStatus;
           a.status_message = nextMsg || (nextStatus === 'online' ? 'Ready' : nextStatus);
+          a.runner_version = nextVer;
+          if (body.page_url) a.page_url = String(body.page_url).slice(0, 200);
+          if (typeof body.dom_ok === 'boolean') a.dom_ok = body.dom_ok;
+          a.last_error = isUnhealthy ? nextMsg : null;
           a.last_seen_at = new Date(now).toISOString();
           a.last_kv_heartbeat_at = a.last_seen_at;
           await saveAgents(env, agents);
-          return json({ ok: true, persisted: true, released_lock: releasedLock, agent: a });
+          return json({ ok: true, worker_version: WORKER_VERSION, persisted: true, released_lock: releasedLock, agent: a });
         }
-        return json({ ok: true, persisted: false, throttled: true });
+        return json({ ok: true, worker_version: WORKER_VERSION, persisted: false, throttled: true });
+      }
+
+      // POST /api/runner/release — called IMMEDIATELY on client-side timeout/error so peers pick up in seconds!
+      if (request.method === 'POST' && path === '/api/runner/release') {
+        const body = await request.json();
+        const agentId = String(body.agent || '').toLowerCase();
+        if (!AGENT_REGISTRY[agentId]) return json({ ok: false, error: 'Unknown agent.' }, 400);
+
+        const { mission, agents } = await loadState(env);
+        const errMsg = String(body.error || 'Client turn error').slice(0, 220);
+        const a = agents[agentId];
+        a.status = body.status || 'online';
+        a.status_message = `Recovered: ${errMsg.slice(0, 80)}`;
+        a.last_error = errMsg;
+        a.last_seen_at = new Date().toISOString();
+        a.last_kv_heartbeat_at = a.last_seen_at;
+
+        let released = false;
+        if (body.turn_type === 'plan' || body.task_id === '__PLAN__') {
+          if (mission.plan_in_progress_by === agentId) {
+            mission.plan_in_progress_by = null;
+            mission.plan_started_at = null;
+            if (!mission.plan_failed_agents.includes(agentId)) mission.plan_failed_agents.push(agentId);
+            addLog(mission, 'warn', `@${agentId} released __PLAN__ lock (${errMsg}). Rotating planner!`, agentId);
+            released = true;
+          }
+        } else if (body.task_id) {
+          const task = (mission.tasks || []).find((t) => t.id === body.task_id);
+          if (task && task.status === 'in_progress') {
+            task.status = 'pending';
+            task.started_at = null;
+            task.active_agent = null;
+            task.last_failed_by = agentId;
+            task.last_error = `@${agentId}: ${errMsg}`;
+            addLog(mission, 'warn', `@${agentId} released [${task.id}] immediately (${errMsg}). Peer fallback ready.`, agentId);
+            released = true;
+          }
+        }
+
+        await Promise.all([saveMission(env, mission), saveAgents(env, agents)]);
+        return json({ ok: true, released });
       }
 
       // GET /api/runner/next?agent=<id>
@@ -394,50 +594,59 @@ export default {
         const now = Date.now();
         const cooldown = randomBetween(a.min_cooldown_sec, a.max_cooldown_sec);
 
-        if (!a.enabled) return json({ ok: true, action: 'wait', wait_seconds: 120, reason: 'agent_disabled' });
+        if (!a.enabled) return json({ ok: true, action: 'wait', wait_seconds: 90, reason: 'agent_disabled' });
         if (!mission.id || mission.status === 'idle' || mission.status === 'paused' || mission.status === 'completed') {
-          return json({ ok: true, action: 'wait', wait_seconds: 90, reason: `mission_${mission.status}` });
+          return json({ ok: true, action: 'wait', wait_seconds: 45, reason: `mission_${mission.status}` });
         }
 
         const recentTurns = pruneRecentTurns(a.turn_timestamps, now);
         if (recentTurns.length >= a.max_turns_per_hour) {
-          return json({ ok: true, action: 'wait', wait_seconds: 300, reason: 'hourly_rate_cap' });
+          return json({ ok: true, action: 'wait', wait_seconds: 240, reason: 'hourly_rate_cap' });
         }
 
-        // Phase 1: Planning DAG
+        // Phase 1: Planning DAG (with automatic planner rotation + fail-safe Live Group Chat fallback!)
         if (mission.status === 'planning') {
-          const plannerOnline = isAgentOnline(agents[mission.planner_agent], now);
-          const canPlan = (mission.planner_agent === agentId) ||
-            (mission.planner_agent === 'any') ||
-            (mission.routing_policy === 'auto_fallback' && !plannerOnline);
-          if (!canPlan) {
-            return json({ ok: true, action: 'wait', wait_seconds: 60, reason: `waiting_for_planner_${mission.planner_agent}` });
+          // If planning already failed 3+ times across agents, NEVER stay stuck at 0/0 — auto-launch Group Discussion!
+          if ((mission.plan_attempts || 0) >= 3 && (mission.plan_failed_agents || []).length >= 1) {
+            activateFallbackGroupDag(mission, agents, 'Planner failed repeatedly — auto-activated Live Group Discussion!');
+            await saveMission(env, mission);
+          } else {
+            const plannerOnline = isAgentOnline(agents[mission.planner_agent], now);
+            const plannerFailed = (mission.plan_failed_agents || []).includes(mission.planner_agent);
+            const iFailed = (mission.plan_failed_agents || []).includes(agentId);
+            const canPlan = (mission.planner_agent === agentId && !iFailed)
+              || (mission.planner_agent === 'any')
+              || (mission.routing_policy === 'auto_fallback' && (!plannerOnline || plannerFailed) && !iFailed);
+
+            if (!canPlan) {
+              return json({ ok: true, action: 'wait', wait_seconds: 30, reason: `waiting_for_planner_${mission.planner_agent}` });
+            }
+
+            const planLeaseExpired = !mission.plan_started_at || (now - Date.parse(mission.plan_started_at)) > PLAN_LEASE_TIMEOUT_MS;
+            if (mission.plan_in_progress_by && mission.plan_in_progress_by !== agentId && !planLeaseExpired) {
+              return json({ ok: true, action: 'wait', wait_seconds: 30, reason: `plan_in_progress_by_${mission.plan_in_progress_by}` });
+            }
+
+            mission.plan_in_progress_by = agentId;
+            mission.plan_started_at = new Date(now).toISOString();
+            mission.plan_attempts = (mission.plan_attempts || 0) + 1;
+            addLog(mission, 'info', `Assigned DAG planning turn #${mission.plan_attempts} to @${agentId}.`, agentId);
+            await saveMission(env, mission);
+
+            return json({
+              ok: true,
+              action: 'prompt',
+              turn_type: 'plan',
+              goal_id: mission.id,
+              task_id: '__PLAN__',
+              fresh_chat: true,
+              cooldown_seconds: cooldown,
+              prompt: buildPlanningPrompt(mission, getOnlineEnabledAgentIds(agents, now)),
+            });
           }
-
-          const planLeaseExpired = !mission.plan_started_at || (now - Date.parse(mission.plan_started_at)) > 10 * 60 * 1000;
-          if (mission.plan_in_progress_by && mission.plan_in_progress_by !== agentId && !planLeaseExpired) {
-            return json({ ok: true, action: 'wait', wait_seconds: 60, reason: `plan_in_progress_by_${mission.plan_in_progress_by}` });
-          }
-
-          mission.plan_in_progress_by = agentId;
-          mission.plan_started_at = new Date(now).toISOString();
-          mission.plan_attempts = (mission.plan_attempts || 0) + 1;
-          addLog(mission, 'info', `Assigned DAG planning turn #${mission.plan_attempts} to @${agentId}.`, agentId);
-          await saveMission(env, mission);
-
-          return json({
-            ok: true,
-            action: 'prompt',
-            turn_type: 'plan',
-            goal_id: mission.id,
-            task_id: '__PLAN__',
-            fresh_chat: true,
-            cooldown_seconds: cooldown,
-            prompt: buildPlanningPrompt(mission, getEnabledAgentIds(agents)),
-          });
         }
 
-        // Phase 2: Executing DAG subtasks
+        // Phase 2: Executing DAG / Group Chat turns
         if (mission.status === 'executing') {
           const released = releaseStaleLeases(mission.tasks, now);
           const nextTask = pickNextTaskForAgent(mission.tasks, agentId, agents, mission.routing_policy, now);
@@ -448,7 +657,7 @@ export default {
               mission.status = 'completed';
               await saveMission(env, mission);
             }
-            return json({ ok: true, action: 'wait', wait_seconds: 75, reason: 'no_ready_tasks_for_agent' });
+            return json({ ok: true, action: 'wait', wait_seconds: 35, reason: 'no_ready_tasks_for_agent' });
           }
 
           nextTask.status = 'in_progress';
@@ -464,13 +673,13 @@ export default {
             turn_type: 'execute',
             goal_id: mission.id,
             task_id: nextTask.id,
-            fresh_chat: true,
+            fresh_chat: (a.turns_completed || 0) % (mission.fresh_chat_every_turns || 4) === 0,
             cooldown_seconds: cooldown,
             prompt: buildExecutionPrompt(mission, nextTask, agentId),
           });
         }
 
-        return json({ ok: true, action: 'wait', wait_seconds: 120, reason: 'idle' });
+        return json({ ok: true, action: 'wait', wait_seconds: 60, reason: 'idle' });
       }
 
       // POST /api/runner/submit
@@ -486,10 +695,11 @@ export default {
         a.last_kv_heartbeat_at = nowIso;
         a.status = 'online';
         a.status_message = 'Completed turn';
+        a.last_error = null;
         a.turns_completed = (a.turns_completed || 0) + 1;
         a.turn_timestamps = [...pruneRecentTurns(a.turn_timestamps), nowIso];
 
-        const parsed = extractJsonPayload(body.raw_response);
+        const parsed = extractJsonPayload(body.raw_response, body.code_blocks);
         const turnType = body.turn_type || (body.task_id === '__PLAN__' ? 'plan' : 'execute');
 
         // Handle Plan Submission
@@ -499,24 +709,36 @@ export default {
           if (!parsed.ok) {
             const rawPrev = String(body.raw_response || '').replace(/\s+/g, ' ').trim().slice(0, 180);
             mission.last_validation_error = parsed.error;
+            if (!mission.plan_failed_agents.includes(agentId)) mission.plan_failed_agents.push(agentId);
             addLog(mission, 'warn', `Plan JSON error from @${agentId}: ${parsed.error} | raw="${rawPrev}"`, agentId);
+
+            // Auto-fallback to Live Group Chat immediately if >= 2 planning attempts failed!
+            if ((mission.plan_attempts || 0) >= 2) {
+              activateFallbackGroupDag(mission, agents, `Plan JSON failed (${mission.plan_attempts}x) — auto-launched Live Group Discussion!`);
+            }
             await Promise.all([saveMission(env, mission), saveAgents(env, agents)]);
-            return json({ ok: false, retryable: true, error: parsed.error, cooldown_seconds: randomBetween(a.min_cooldown_sec, a.max_cooldown_sec) });
+            return json({ ok: mission.status === 'executing', retryable: mission.status === 'planning', error: parsed.error, cooldown_seconds: randomBetween(a.min_cooldown_sec, a.max_cooldown_sec) });
           }
 
-          const check = validateDagTasks(parsed.data.tasks, getEnabledAgentIds(agents));
+          const normPlan = normalizePlanData(parsed.data);
+          const check = validateDagTasks(normPlan.tasks, getEnabledAgentIds(agents));
           if (!check.ok) {
             mission.last_validation_error = check.error;
+            if (!mission.plan_failed_agents.includes(agentId)) mission.plan_failed_agents.push(agentId);
             addLog(mission, 'warn', `DAG validation failed from @${agentId}: ${check.error}`, agentId);
+            if ((mission.plan_attempts || 0) >= 2) {
+              activateFallbackGroupDag(mission, agents, `DAG validation failed (${mission.plan_attempts}x) — auto-launched Live Group Discussion!`);
+            }
             await Promise.all([saveMission(env, mission), saveAgents(env, agents)]);
-            return json({ ok: false, retryable: true, error: check.error, cooldown_seconds: randomBetween(a.min_cooldown_sec, a.max_cooldown_sec) });
+            return json({ ok: mission.status === 'executing', retryable: mission.status === 'planning', error: check.error, cooldown_seconds: randomBetween(a.min_cooldown_sec, a.max_cooldown_sec) });
           }
 
           mission.tasks = check.tasks;
-          mission.plan_summary = String(parsed.data.plan_summary || '').trim();
+          mission.plan_summary = normPlan.plan_summary;
           mission.planner_agent = agentId;
           mission.status = 'executing';
           mission.last_validation_error = null;
+          mission.plan_failed_agents = [];
           mission.turns_completed = (mission.turns_completed || 0) + 1;
           addLog(mission, 'info', `@${agentId} built valid DAG with ${check.tasks.length} tasks across ${Math.max(...Object.values(check.layers)) + 1} layers.`, agentId);
           await Promise.all([saveMission(env, mission), saveAgents(env, agents)]);
@@ -531,17 +753,28 @@ export default {
           return json({ ok: false, error: `Task ${body.task_id} not found.` }, 404);
         }
 
-        if (!parsed.ok) {
-          const rawPrev = String(body.raw_response || '').replace(/\s+/g, ' ').trim().slice(0, 180);
-          task.last_error = parsed.error;
-          task.status = task.attempts >= 3 ? 'failed' : 'pending';
-          task.started_at = null;
-          addLog(mission, 'warn', `[${task.id}] parse failed (@${agentId}): ${parsed.error} | raw="${rawPrev}"`, agentId);
-          await Promise.all([saveMission(env, mission), saveAgents(env, agents)]);
-          return json({ ok: false, retryable: task.status === 'pending', error: parsed.error, cooldown_seconds: randomBetween(a.min_cooldown_sec, a.max_cooldown_sec) });
+        let out = null;
+        if (parsed.ok) {
+          out = normalizeExecutionData(parsed.data);
+        } else {
+          // Layer 4 Zero-Work-Loss Rescue: if agent gave real substantive Markdown prose, rescue it instead of discarding!
+          const rescued = rescueMarkdownAsExecution(body.raw_response, agentId, task);
+          if (rescued) {
+            out = rescued;
+            addLog(mission, 'info', `[${task.id}] Auto-rescued plain-Markdown output from @${agentId} (zero work lost!).`, agentId);
+          } else {
+            const rawPrev = String(body.raw_response || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+            task.last_error = `${parsed.error} | raw="${rawPrev}"`;
+            task.last_failed_by = agentId;
+            task.status = task.attempts >= 4 ? 'failed' : 'pending';
+            task.started_at = null;
+            task.active_agent = null;
+            addLog(mission, 'warn', `[${task.id}] rejected stub/invalid output from @${agentId}: ${parsed.error} | raw="${rawPrev}"`, agentId);
+            await Promise.all([saveMission(env, mission), saveAgents(env, agents)]);
+            return json({ ok: false, retryable: task.status === 'pending', error: parsed.error, cooldown_seconds: Math.min(45, randomBetween(a.min_cooldown_sec, a.max_cooldown_sec)) });
+          }
         }
 
-        const out = parsed.data;
         // Dynamic prerequisite discovery
         if (out.status === 'needs_prerequisites' && Array.isArray(out.prerequisites) && out.prerequisites.length) {
           const injected = injectPrerequisites(mission.tasks, task.id, out.prerequisites, getEnabledAgentIds(agents));
@@ -553,10 +786,12 @@ export default {
           }
         }
 
-        if (!out.summary && !out.detailed_markdown) {
-          task.last_error = 'Output JSON must contain at least "summary" or "detailed_markdown".';
-          task.status = task.attempts >= 3 ? 'failed' : 'pending';
+        if (!out.summary && !out.detailed_markdown && !out.eli5_takeaway) {
+          task.last_error = 'Output JSON must contain at least "summary", "eli5_takeaway", or "detailed_markdown".';
+          task.last_failed_by = agentId;
+          task.status = task.attempts >= 4 ? 'failed' : 'pending';
           task.started_at = null;
+          task.active_agent = null;
           await Promise.all([saveMission(env, mission), saveAgents(env, agents)]);
           return json({ ok: false, retryable: true, error: task.last_error });
         }
@@ -564,19 +799,33 @@ export default {
         task.status = 'done';
         task.completed_at = nowIso;
         task.completed_by = agentId;
+        task.active_agent = null;
         task.last_error = null;
         task.output = {
-          summary: String(out.summary || '').trim(),
-          key_findings: Array.isArray(out.key_findings) ? out.key_findings : [],
-          data_rows: Array.isArray(out.data_rows) ? out.data_rows : [],
-          handoff_messages: Array.isArray(out.handoff_messages) ? out.handoff_messages : [],
-          risks_or_gaps: Array.isArray(out.risks_or_gaps) ? out.risks_or_gaps : [],
-          confidence: Number.isFinite(Number(out.confidence)) ? Number(out.confidence) : 80,
-          sources: Array.isArray(out.sources) ? out.sources : [],
-          detailed_markdown: String(out.detailed_markdown || '').trim(),
+          eli5_takeaway: out.eli5_takeaway || out.summary.slice(0, 260),
+          summary: out.summary || out.eli5_takeaway || out.detailed_markdown.slice(0, 320),
+          key_findings: out.key_findings,
+          consensus_points: out.consensus_points,
+          open_disagreements: out.open_disagreements,
+          data_rows: out.data_rows,
+          handoff_messages: out.handoff_messages,
+          risks_or_gaps: out.risks_or_gaps,
+          confidence: out.confidence,
+          sources: out.sources,
+          detailed_markdown: out.detailed_markdown || out.summary,
+          format_rescued: Boolean(out.format_rescued),
         };
 
-        // Update Shared Blackboard (facts + cross-agent messages)
+        // Update Pinned Team Consensus Brief
+        mission.consensus_brief = mission.consensus_brief || { agreed: [], open_debates: [] };
+        if (out.consensus_points.length) {
+          mission.consensus_brief.agreed = mergeUniqueStrings(mission.consensus_brief.agreed, out.consensus_points, 20);
+        }
+        if (out.open_disagreements.length) {
+          mission.consensus_brief.open_debates = mergeUniqueStrings(mission.consensus_brief.open_debates, out.open_disagreements, 12);
+        }
+
+        // Update Shared Blackboard Facts
         if (Array.isArray(out.shared_facts)) {
           for (const f of out.shared_facts.slice(0, 6)) {
             const factText = typeof f === 'string' ? f : (f && f.fact ? String(f.fact) : '');
@@ -593,24 +842,32 @@ export default {
           if (mission.blackboard.facts.length > 100) mission.blackboard.facts = mission.blackboard.facts.slice(-100);
         }
 
+        // ALWAYS post to Live WhatsApp Group Chat (uses group_reply/handoff_messages, or auto-generates a clean bubble from summary + ELI5!)
         const newMessages = [];
-        if (Array.isArray(out.handoff_messages)) {
-          for (const m of out.handoff_messages.slice(0, 5)) {
-            if (m && m.message) {
-              const entry = {
-                timestamp: nowIso,
-                from_agent: agentId,
-                to_agent: isAgentValid(m.to_agent) ? m.to_agent : 'all',
-                type: String(m.type || 'handoff'),
-                task_id: task.id,
-                message: String(m.message).trim(),
-              };
-              mission.blackboard.messages.push(entry);
-              newMessages.push(entry);
-            }
+        const rawGroupMsgs = out.handoff_messages && out.handoff_messages.length
+          ? out.handoff_messages.slice(0, 4)
+          : [{ to_agent: 'all', type: task.deliverable_type || 'update', message: task.output.summary }];
+
+        rawGroupMsgs.forEach((m, idx) => {
+          if (m && m.message) {
+            const target = AGENT_REGISTRY[m.to_agent] ? m.to_agent : 'all';
+            const entry = {
+              timestamp: nowIso,
+              from_agent: agentId,
+              to_agent: target,
+              type: String(m.type || 'chat'),
+              task_id: task.id,
+              task_title: task.title,
+              message: String(m.message).trim(),
+              eli5_takeaway: idx === 0 ? task.output.eli5_takeaway : '',
+              consensus_points: idx === 0 ? out.consensus_points.slice(0, 3) : [],
+              format_rescued: Boolean(out.format_rescued),
+            };
+            mission.blackboard.messages.push(entry);
+            newMessages.push(entry);
           }
-          if (mission.blackboard.messages.length > 100) mission.blackboard.messages = mission.blackboard.messages.slice(-100);
-        }
+        });
+        if (mission.blackboard.messages.length > 120) mission.blackboard.messages = mission.blackboard.messages.slice(-120);
 
         mission.turns_completed = (mission.turns_completed || 0) + 1;
         mission.progress = computeProgress(mission.tasks);
@@ -619,7 +876,7 @@ export default {
         if (allDone) {
           mission.status = 'completed';
           mission.final_deliverable = task.output.detailed_markdown || task.output.summary;
-          addLog(mission, 'info', `Goal 100% completed! Final task [${task.id}] delivered by @${agentId}.`, agentId);
+          addLog(mission, 'info', `Goal 100% completed! Final consensus delivered by @${agentId}.`, agentId);
         } else {
           addLog(mission, 'info', `[${task.id}] completed by @${agentId} (${mission.progress.weighted_percent}% overall).`, agentId);
         }
@@ -631,6 +888,7 @@ export default {
           ok: true,
           progress: mission.progress,
           goal_status: mission.status,
+          format_rescued: Boolean(out.format_rescued),
           sheet_sync: sheetSync,
           cooldown_seconds: randomBetween(a.min_cooldown_sec, a.max_cooldown_sec),
         });

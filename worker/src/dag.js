@@ -1,12 +1,12 @@
-// Pure deterministic DAG validation, cycle detection, topological layering & scheduling
+// Pure deterministic DAG validation, self-healing normalization, cycle detection, topological layering & scheduling
 import { isAgentValid, isAgentOnline } from './agents.js';
 
 export const MAX_TASKS_PER_GOAL = 35;
-export const LEASE_TIMEOUT_MS = 15 * 60 * 1000;
+export const LEASE_TIMEOUT_MS = 10 * 60 * 1000;
 
 export function validateDagTasks(rawTasks, enabledAgentIds = []) {
-  if (!Array.isArray(rawTasks) || rawTasks.length < 2) {
-    return { ok: false, error: 'Plan must contain at least 2 tasks in a "tasks" array.' };
+  if (!Array.isArray(rawTasks) || rawTasks.length < 1) {
+    return { ok: false, error: 'Plan must contain at least 1 task in a "tasks" array.' };
   }
   if (rawTasks.length > MAX_TASKS_PER_GOAL) {
     return { ok: false, error: `Plan exceeds max ${MAX_TASKS_PER_GOAL} tasks.` };
@@ -17,32 +17,33 @@ export function validateDagTasks(rawTasks, enabledAgentIds = []) {
 
   for (let i = 0; i < rawTasks.length; i++) {
     const t = rawTasks[i] || {};
-    const id = String(t.id || '').trim();
-    const title = String(t.title || '').trim();
-    const description = String(t.description || '').trim();
-    if (!id || !/^[A-Za-z0-9_-]{1,24}$/.test(id)) {
-      return { ok: false, error: `Task #${i + 1} has invalid id "${id}". Use short IDs like T1, T2.` };
-    }
-    if (seenIds.has(id)) {
-      return { ok: false, error: `Duplicate task id "${id}".` };
+    // Self-heal IDs with spaces or missing IDs instead of throwing away a good plan
+    let id = String(t.id || t.task_id || `T${i + 1}`).trim().replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 24);
+    if (!id) id = `T${i + 1}`;
+    while (seenIds.has(id)) {
+      id = `${id.slice(0, 20)}_${i + 1}`;
     }
     seenIds.add(id);
-    if (!title || !description) {
-      return { ok: false, error: `Task "${id}" must have non-empty title and description.` };
+
+    const title = String(t.title || t.name || t.task || `Subtask ${id}`).trim();
+    const description = String(t.description || t.instructions || t.details || title).trim();
+    if (!title) {
+      return { ok: false, error: `Task "${id}" must have a non-empty title.` };
     }
 
-    const depends_on = Array.isArray(t.depends_on)
-      ? [...new Set(t.depends_on.map((d) => String(d).trim()).filter(Boolean))]
-      : [];
+    const rawDeps = Array.isArray(t.depends_on)
+      ? t.depends_on
+      : (Array.isArray(t.dependencies) ? t.dependencies : (Array.isArray(t.prereqs) ? t.prereqs : []));
+    const depends_on = [...new Set(rawDeps.map((d) => String(d || '').trim().replace(/[^A-Za-z0-9_-]/g, '_')).filter(Boolean))];
 
-    let assigned = String(t.assigned_agent || 'any').toLowerCase().trim();
+    let assigned = String(t.assigned_agent || t.agent || t.owner || t.assignee || 'any').toLowerCase().trim().replace(/^@/, '');
     if (!isAgentValid(assigned)) assigned = 'any';
     if (assigned !== 'any' && enabledAgentIds.length && !enabledAgentIds.includes(assigned)) {
       assigned = 'any';
     }
 
     const weightRaw = Number(t.weight);
-    const weight = Number.isFinite(weightRaw) ? Math.max(1, Math.min(10, Math.round(weightRaw))) : 1;
+    const weight = Number.isFinite(weightRaw) ? Math.max(1, Math.min(10, Math.round(weightRaw))) : 2;
 
     normalized.push({
       id,
@@ -50,12 +51,13 @@ export function validateDagTasks(rawTasks, enabledAgentIds = []) {
       description,
       depends_on,
       assigned_agent: assigned,
-      deliverable_type: String(t.deliverable_type || 'research').trim(),
-      acceptance_criteria: String(t.acceptance_criteria || 'Clear, verifiable structured output').trim(),
+      deliverable_type: String(t.deliverable_type || t.type || 'research').trim(),
+      acceptance_criteria: String(t.acceptance_criteria || 'Clear, verifiable structured output with ELI5 summary').trim(),
       weight,
       status: t.status || 'pending',
       attempts: Number(t.attempts || 0),
       started_at: t.started_at || null,
+      active_agent: t.active_agent || null,
       completed_at: t.completed_at || null,
       completed_by: t.completed_by || null,
       output: t.output || null,
@@ -63,11 +65,9 @@ export function validateDagTasks(rawTasks, enabledAgentIds = []) {
     });
   }
 
+  // Self-heal dangling/self dependencies instead of rejecting an otherwise valid AI plan
   for (const t of normalized) {
-    for (const dep of t.depends_on) {
-      if (dep === t.id) return { ok: false, error: `Task "${t.id}" cannot depend on itself.` };
-      if (!seenIds.has(dep)) return { ok: false, error: `Task "${t.id}" depends on unknown task "${dep}".` };
-    }
+    t.depends_on = t.depends_on.filter((dep) => dep !== t.id && seenIds.has(dep));
   }
 
   const topo = computeTopologicalLayers(normalized);
@@ -75,7 +75,12 @@ export function validateDagTasks(rawTasks, enabledAgentIds = []) {
 
   const roots = normalized.filter((t) => t.depends_on.length === 0);
   if (!roots.length) {
-    return { ok: false, error: 'DAG must have at least one root prerequisite with depends_on: [].' };
+    // Break tie deterministically by clearing deps on first task
+    normalized[0].depends_on = [];
+    const retryTopo = computeTopologicalLayers(normalized);
+    if (!retryTopo.ok) return retryTopo;
+    for (const t of normalized) t.layer = retryTopo.layers[t.id];
+    return { ok: true, tasks: normalized, order: retryTopo.order, layers: retryTopo.layers };
   }
 
   for (const t of normalized) {
@@ -141,7 +146,8 @@ export function releaseStaleLeases(tasks, nowMs = Date.now()) {
       if (Number.isFinite(age) && age > LEASE_TIMEOUT_MS) {
         t.status = 'pending';
         t.started_at = null;
-        t.last_error = 'Lease timed out after 15m; returned to queue.';
+        t.active_agent = null;
+        t.last_error = `Lease timed out after ${Math.round(LEASE_TIMEOUT_MS / 60000)}m; returned to queue.`;
         released++;
       }
     }
@@ -190,17 +196,21 @@ export function pickNextTaskForAgent(tasks, agentId, agentsState, routingPolicy 
 
   if (!readyTasks.length) return null;
 
-  // 1. Exact match for this agent
+  // 1. Exact match for this agent (preferring tasks NOT just failed by this same agent if alternatives exist)
+  const exactFresh = readyTasks.find((t) => t.assigned_agent === agentId && t.last_failed_by !== agentId);
+  if (exactFresh) return exactFresh;
   const exact = readyTasks.find((t) => t.assigned_agent === agentId);
   if (exact) return exact;
 
-  // 2. Unassigned ("any") tasks
+  // 2. Unassigned ("any") tasks (avoiding repeating the exact agent that just failed it if another is ready)
+  const anyFresh = readyTasks.find((t) => (!t.assigned_agent || t.assigned_agent === 'any') && t.last_failed_by !== agentId);
+  if (anyFresh) return anyFresh;
   const anyTask = readyTasks.find((t) => !t.assigned_agent || t.assigned_agent === 'any');
   if (anyTask) return anyTask;
 
-  // 3. Auto-fallback: if assigned agent is offline/rate-limited/disabled, let this healthy agent take over
+  // 3. Auto-fallback: if assigned agent is offline/rate-limited/disabled, OR if assigned agent just failed this task!
   if (routingPolicy === 'auto_fallback') {
-    const fallback = readyTasks.find((t) => !isAgentOnline(agentsState[t.assigned_agent], nowMs));
+    const fallback = readyTasks.find((t) => !isAgentOnline(agentsState[t.assigned_agent], nowMs) || t.last_failed_by === t.assigned_agent);
     if (fallback) return fallback;
   }
 

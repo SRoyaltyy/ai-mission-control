@@ -1,4 +1,4 @@
-"""Static & cross-file consistency verification for AI Mission Control."""
+"""Static & cross-file consistency verification for AI Mission Control v2.0."""
 import pathlib
 import re
 import sys
@@ -17,6 +17,7 @@ def assert_true(cond: bool, msg: str) -> None:
 def main() -> None:
     bundle = (ROOT / "worker" / "dist" / "worker.js").read_text(encoding="utf-8")
     assert_true(len(bundle) > 10000, f"Worker bundle present ({len(bundle):,} chars)")
+    assert_true("WORKER_VERSION = '2.0.0'" in bundle, "Worker bundle version is 2.0.0")
 
     # Ensure no stray relative imports remain in single-file bundle
     bad_imports = re.findall(r'^\s*import\s+.*$', bundle, flags=re.MULTILINE)
@@ -33,14 +34,23 @@ def main() -> None:
     dupes = sorted({d for d in decls if decls.count(d) > 1})
     assert_true(len(dupes) == 0, f"Zero duplicate top-level identifiers in bundle (dupes={dupes})")
 
+    # Verify v2.0 key resilience features exist in bundle
+    for feat in ["/api/runner/release", "/api/goal/unlock", "/api/fleet/pacing", "rescueMarkdownAsExecution", "buildFallbackGroupDag", "consensus_brief"]:
+        assert_true(feat in bundle, f"Worker bundle includes v2.0 feature: {feat}")
+
     # Check all 5 agents exist across Worker, Dashboard, and Tampermonkey runner
     for rel in ["worker/src/agents.js", "docs/index.html", "docs/app.js", "runner/ai-workspace-runner.user.js"]:
         txt = (ROOT / rel).read_text(encoding="utf-8")
         missing = [a for a in EXPECTED_AGENTS if a not in txt]
         assert_true(len(missing) == 0, f"All 5 agents present in {rel} (missing={missing})")
 
-    # Check Tampermonkey @match directives cover all 5 sites
+    # Check Tampermonkey v2.0 hardening & Trusted Types CSP safety (ZERO innerHTML!)
     tm = (ROOT / "runner" / "ai-workspace-runner.user.js").read_text(encoding="utf-8")
+    assert_true("@version      2.0.0" in tm, "Tampermonkey runner version is 2.0.0")
+    assert_true("@updateURL" in tm and "@downloadURL" in tm, "Tampermonkey includes auto-update URLs")
+    assert_true(".innerHTML" not in tm, "Tampermonkey runner has ZERO .innerHTML usage (Trusted Types CSP safe)")
+    assert_true("/api/runner/release" in tm, "Tampermonkey calls /api/runner/release immediately on error")
+    assert_true("extractCleanReply" in tm and "findLatestNonEchoReply" in tm, "Tampermonkey includes clean DOM extractor and prompt-echo guard")
     for domain in ["venice.ai", "chatgpt.com", "kimi.com", "gemini.google.com", "grok.com"]:
         assert_true(f"https://{domain}" in tm or f"https://www.{domain}" in tm, f"Tampermonkey @match includes {domain}")
 
@@ -51,7 +61,7 @@ def main() -> None:
 
     # Check docker-compose binds port to localhost only (never public 0.0.0.0)
     dc = (ROOT / "runner" / "24-7-free-host" / "docker-compose.yml").read_text(encoding="utf-8")
-    assert_true("127.0.0.1:3000:3000" in dc, "Docker Chromium port bound safely to 127.0.0.1")
+    assert_true("127.0.0.1:3000:3000" in dc, "Docker port bound safely to 127.0.0.1")
 
     print("\nALL STATIC CHECKS PASSED!")
 
