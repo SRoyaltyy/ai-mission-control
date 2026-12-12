@@ -217,7 +217,7 @@
       // 14. Verify Tampermonkey runner & Dashboard JS parse cleanly in V8 with ZERO syntax errors!
       const tmSrc = await (await origFetch('../runner/ai-workspace-runner.user.js')).text();
       new Function(tmSrc);
-      assert(tmSrc.includes("RUNNER_VERSION = '2.0.2'"), 'Tampermonkey runner v2.0.2 parses cleanly in V8 with zero syntax errors');
+      assert(tmSrc.includes("RUNNER_VERSION = '2.0.3'"), 'Tampermonkey runner v2.0.3 parses cleanly in V8 with zero syntax errors');
       const appSrc = await (await origFetch('../docs/app.js')).text();
       new Function(appSrc);
       assert(appSrc.includes("UI_VERSION = '2.0.0'") && appSrc.includes('/api/explainer/chat'), 'Dashboard docs/app.js v2.0.0 + Ask Venice UI parses cleanly in V8 with zero syntax errors');

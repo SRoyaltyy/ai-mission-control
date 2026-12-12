@@ -258,7 +258,14 @@ function render() {
 }
 
 function renderSimpleMarkdown(raw) {
-  const safe = esc(raw || '');
+  // Defensive spacing if any legacy message arrived without newlines around 5-part ADHD headings
+  let normalized = String(raw || '');
+  if (!normalized.includes('\n')) {
+    normalized = normalized
+      .replace(/(?<!\n)(0\.\s*BASELINE CONCEPTS|1\.\s*GOAL|2\.\s*WHAT SHOULD HAPPEN|3\.\s*WHAT SHOULD NOT HAPPEN|4\.\s*ELI5)/gi, '\n\n$1\n')
+      .replace(/([.!?])([A-Z][a-zA-Z0-9\s-]{2,26}:)/g, '$1\n- $2');
+  }
+  const safe = esc(normalized);
   const lines = safe.split(/\r?\n/);
   let html = '';
   let inList = false;

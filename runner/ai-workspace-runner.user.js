@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Mission Control — 5-Agent Workspace Runner
 // @namespace    https://sroyaltyy.github.io/ai-mission-control/
-// @version      2.0.2
+// @version      2.0.3
 // @updateURL    https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @downloadURL  https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @description  Connects Venice AI, ChatGPT, Kimi, Google Gemini, and Grok web tabs into one live WhatsApp-style collaborative workspace backed by your Cloudflare Worker.
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const RUNNER_VERSION = '2.0.2';
+  const RUNNER_VERSION = '2.0.3';
   const PAGE_BOOT_AT = Date.now();
 
   const ADAPTERS = {
@@ -204,6 +204,32 @@
     return queryAllVisible('reply').length;
   }
 
+  // Convert detached cloned DOM into clean Markdown preserving headings, bullets, bold & paragraph breaks!
+  function domToMarkdown(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return node.nodeValue || '';
+    if (node.nodeType !== 1) return '';
+    const tag = node.tagName.toUpperCase();
+    if (tag === 'BR') return '\n';
+    if (tag === 'PRE') {
+      const t = (node.textContent || '').trim();
+      return t ? `\n\`\`\`\n${t}\n\`\`\`\n` : '';
+    }
+    if (tag === 'CODE') {
+      const t = (node.textContent || '').trim();
+      return t ? `\`${t}\`` : '';
+    }
+    const inner = [...node.childNodes].map(domToMarkdown).join('');
+    if (!inner.trim()) return '';
+    if (/^H[1-6]$/.test(tag)) return `\n\n### ${inner.trim()}\n\n`;
+    if (tag === 'LI') return `\n- ${inner.trim()}`;
+    if (tag === 'UL' || tag === 'OL') return `\n${inner}\n`;
+    if (tag === 'STRONG' || tag === 'B') return `**${inner.trim()}**`;
+    if (tag === 'P' || tag === 'BLOCKQUOTE') return `\n\n${inner.trim()}\n\n`;
+    if (tag === 'DIV' || tag === 'SECTION' || tag === 'ARTICLE' || tag === 'TR') return `\n${inner}\n`;
+    return inner;
+  }
+
   // Extract clean assistant text + pure <pre><code> JSON blocks (stripping Copy buttons & collapsed Thinking panels!)
   function extractCleanReply(el) {
     if (!el) return { cleanText: '', codeBlocks: [] };
@@ -227,7 +253,7 @@
         'button, svg, [role="button"], [aria-hidden="true"], [class*="think" i], [class*="reason" i], [class*="thought" i], [class*="copy" i], [class*="toolbar" i], [class*="action-bar" i], [class*="citation" i]'
       );
       noise.forEach((n) => n.remove());
-      cleanText = (clone.innerText || clone.textContent || '').trim();
+      cleanText = domToMarkdown(clone).replace(/\n{3,}/g, '\n\n').trim();
     } catch (_) {}
 
     const rawFallback = (el.innerText || el.textContent || '').trim();
