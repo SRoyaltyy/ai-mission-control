@@ -1,7 +1,9 @@
 // ==UserScript==
 // @name         AI Mission Control — 5-Agent Workspace Runner
 // @namespace    https://sroyaltyy.github.io/ai-mission-control/
-// @version      1.2.0
+// @version      1.2.1
+// @updateURL    https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
+// @downloadURL  https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @description  Connects Venice AI, ChatGPT, Kimi, Google Gemini, and Grok web tabs into one shared DAG workspace backed by your Cloudflare Worker.
 // @match        https://venice.ai/*
 // @match        https://chatgpt.com/*
@@ -47,7 +49,7 @@
       input: ['div[contenteditable="true"][role="textbox"]', 'div.chat-input-editor[contenteditable="true"]', 'textarea'],
       send: ['button[aria-label*="Send" i]', 'button[class*="send" i]', 'div[class*="send-button" i]'],
       stop: ['button[aria-label*="Stop" i]', 'button[class*="stop" i]'],
-      reply: ['[class*="assistant" i] [class*="markdown" i]', '.markdown-body', '[class*="segment-content" i]'],
+      reply: ['[class*="assistant" i] [class*="markdown" i]', '[class*="bot" i] [class*="markdown" i]', '.markdown-body', '[class*="segment-content-box" i] [class*="markdown" i]'],
     },
     gemini: {
       match: (h) => h.includes('gemini.google.com'),
@@ -197,7 +199,7 @@
     return true;
   }
 
-  async function waitForReply(prevCount, timeoutMs = 4 * 60 * 1000) {
+  async function waitForReply(prevCount, prevText = '', timeoutMs = 4 * 60 * 1000) {
     const start = Date.now();
     let lastText = '';
     let stableSince = 0;
@@ -211,18 +213,24 @@
       const replyEl = queryFirst('reply');
       const curCount = countReplies();
       const curText = replyEl ? (replyEl.innerText || replyEl.textContent || '').trim() : '';
+      const elapsed = Date.now() - start;
 
-      if (curText && (curCount > prevCount || curText.length > 40)) {
+      // Never grab the stale previous reply or a short "Thinking..." spinner!
+      const isNewReply = Boolean(curText) && curText !== prevText && (curCount > prevCount || curText.length >= 40);
+      const hasJson = curText.includes('{') && curText.includes('}');
+      const readyToCheck = isNewReply && (hasJson || elapsed >= 25000);
+
+      if (readyToCheck) {
         if (!generating && curText === lastText) {
           if (!stableSince) stableSince = Date.now();
-          if (Date.now() - stableSince >= 6000) return curText;
+          if (Date.now() - stableSince >= 8000) return curText;
         } else {
           lastText = curText;
           stableSince = 0;
         }
       }
     }
-    if (lastText.length > 40) return lastText;
+    if (lastText && lastText !== prevText && lastText.length > 40) return lastText;
     throw new Error('Timed out waiting for assistant reply.');
   }
 
@@ -276,10 +284,12 @@
     sessionStorage.removeItem('aimc_heal_count');
 
     const prevCount = countReplies();
+    const prevEl = queryFirst('reply');
+    const prevText = prevEl ? (prevEl.innerText || prevEl.textContent || '').trim() : '';
     await setInputValue(inputEl, turn.prompt);
     await triggerSend(inputEl);
 
-    const rawReply = await waitForReply(prevCount);
+    const rawReply = await waitForReply(prevCount, prevText);
     setHudStatus(`Submitting ${turn.task_id}...`);
     const res = await workerFetch('POST', '/api/runner/submit', {
       agent: AGENT_ID,

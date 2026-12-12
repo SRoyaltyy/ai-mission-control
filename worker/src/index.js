@@ -497,8 +497,9 @@ export default {
           mission.plan_in_progress_by = null;
           mission.plan_started_at = null;
           if (!parsed.ok) {
+            const rawPrev = String(body.raw_response || '').replace(/\s+/g, ' ').trim().slice(0, 180);
             mission.last_validation_error = parsed.error;
-            addLog(mission, 'warn', `Plan JSON error from @${agentId}: ${parsed.error}`, agentId);
+            addLog(mission, 'warn', `Plan JSON error from @${agentId}: ${parsed.error} | raw="${rawPrev}"`, agentId);
             await Promise.all([saveMission(env, mission), saveAgents(env, agents)]);
             return json({ ok: false, retryable: true, error: parsed.error, cooldown_seconds: randomBetween(a.min_cooldown_sec, a.max_cooldown_sec) });
           }
@@ -531,10 +532,11 @@ export default {
         }
 
         if (!parsed.ok) {
+          const rawPrev = String(body.raw_response || '').replace(/\s+/g, ' ').trim().slice(0, 180);
           task.last_error = parsed.error;
           task.status = task.attempts >= 3 ? 'failed' : 'pending';
           task.started_at = null;
-          addLog(mission, 'warn', `[${task.id}] parse failed (@${agentId}): ${parsed.error}`, agentId);
+          addLog(mission, 'warn', `[${task.id}] parse failed (@${agentId}): ${parsed.error} | raw="${rawPrev}"`, agentId);
           await Promise.all([saveMission(env, mission), saveAgents(env, agents)]);
           return json({ ok: false, retryable: task.status === 'pending', error: parsed.error, cooldown_seconds: randomBetween(a.min_cooldown_sec, a.max_cooldown_sec) });
         }

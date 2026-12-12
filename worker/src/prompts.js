@@ -31,8 +31,8 @@ export function buildPlanningPrompt(mission, enabledAgentIds) {
     '5. End with a final synthesis task that depends on all terminal analysis branches and produces the cohesive answer.',
     '6. Assign each task an integer "weight" from 1 (quick) to 5 (heavy) so progress % reflects true effort.',
     '',
-    'Return ONLY valid JSON wrapped inside <MISSION_JSON> and </MISSION_JSON> tags matching this schema:',
-    '<MISSION_JSON>',
+    'Return ONLY valid JSON inside a single ```json code block (do NOT use XML/HTML tags, which web chat renderers strip):',
+    '```json',
     JSON.stringify({
       plan_summary: '2-3 sentence overview of the dependency strategy and how agents collaborate',
       tasks: [
@@ -48,7 +48,7 @@ export function buildPlanningPrompt(mission, enabledAgentIds) {
         },
       ],
     }, null, 2),
-    '</MISSION_JSON>',
+    '```',
   ].filter(Boolean).join('\n');
 }
 
@@ -121,8 +121,8 @@ export function buildExecutionPrompt(mission, task, agentId) {
     '4. Populate "handoff_messages" to pass tips, warnings, or critique requests to downstream agents (e.g., to_agent: "venice", "chatgpt", "kimi", "gemini", "grok", or "all").',
     '5. ONLY if you discover a critical missing prerequisite that MUST be done first, return {"status":"needs_prerequisites","reason":"...","prerequisites":[...]} (max 2). Otherwise return {"status":"done", ...}.',
     '',
-    'Return ONLY valid JSON wrapped inside <MISSION_JSON> and </MISSION_JSON> tags:',
-    '<MISSION_JSON>',
+    'Return ONLY valid JSON inside a single ```json code block (do NOT wrap in XML/HTML tags; escape newlines as \\n inside strings):',
+    '```json',
     JSON.stringify({
       status: 'done',
       summary: 'Concise 3-5 sentence executive summary for downstream AIs and Google Sheets',
@@ -137,7 +137,7 @@ export function buildExecutionPrompt(mission, task, agentId) {
       sources: ['Source 1'],
       detailed_markdown: 'Full structured markdown write-up for human review',
     }, null, 2),
-    '</MISSION_JSON>',
+    '```',
   ].filter(Boolean).join('\n');
 }
 
@@ -178,11 +178,35 @@ export function extractJsonPayload(rawText) {
   // 3. Raw text itself
   candidates.push(text);
 
-  // 4. Outermost balanced {...} slice
+  // 4. Outermost {...} slice
   const firstBrace = text.indexOf('{');
   const lastBrace = text.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace > firstBrace) {
     candidates.push(text.slice(firstBrace, lastBrace + 1));
+  }
+
+  // 5. Balanced top-level {...} blocks (last first — survives "json Copy {...} Note: {x}" in innerText!)
+  const balanced = [];
+  let depth = 0, inStr = false, esc = false, startIdx = -1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (esc) { esc = false; continue; }
+    if (ch === '\\' && inStr) { esc = true; continue; }
+    if (ch === '"') { inStr = !inStr; continue; }
+    if (inStr) continue;
+    if (ch === '{') {
+      if (depth === 0) startIdx = i;
+      depth++;
+    } else if (ch === '}' && depth > 0) {
+      depth--;
+      if (depth === 0 && startIdx !== -1) {
+        balanced.push(text.slice(startIdx, i + 1));
+        startIdx = -1;
+      }
+    }
+  }
+  for (let i = balanced.length - 1; i >= 0; i--) {
+    candidates.push(balanced[i]);
   }
 
   for (const cand of candidates) {
@@ -199,5 +223,5 @@ export function extractJsonPayload(rawText) {
     }
   }
 
-  return { ok: false, error: 'Could not parse valid JSON from agent response. Wrap JSON in <MISSION_JSON>...</MISSION_JSON>.' };
+  return { ok: false, error: 'Could not parse valid JSON from agent response. Wrap JSON in a ```json code block.' };
 }
