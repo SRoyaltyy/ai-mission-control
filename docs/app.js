@@ -493,5 +493,18 @@ $('btnClearSettings').onclick = () => {
   toast('Switched to Demo Mode');
 };
 
+// Support 1-click private connect link via URL hash (#worker=...&token=...) — never sent to servers
+(function importHashConfig() {
+  if (!location.hash || location.hash.length < 2) return;
+  const params = new URLSearchParams(location.hash.slice(1));
+  const w = params.get('worker');
+  const t = params.get('token');
+  if (w && t) {
+    localStorage.setItem(STORE_URL, w.trim().replace(/\/+$/, ''));
+    localStorage.setItem(STORE_TOKEN, t.trim());
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+})();
+
 refreshState(true);
 setInterval(() => { if (!document.hidden && isLiveMode()) refreshState(true); }, 20000);
