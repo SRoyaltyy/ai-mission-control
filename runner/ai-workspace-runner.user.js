@@ -1,14 +1,17 @@
 // ==UserScript==
 // @name         AI Mission Control — 5-Agent Workspace Runner
 // @namespace    https://sroyaltyy.github.io/ai-mission-control/
-// @version      1.0.0
+// @version      1.1.0
 // @description  Connects Venice AI, ChatGPT, Kimi, Google Gemini, and Grok web tabs into one shared DAG workspace backed by your Cloudflare Worker.
 // @match        https://venice.ai/*
 // @match        https://chatgpt.com/*
-// @match        https://www.kimi.com/*
+// @match        https://kimi.com/*
+// @match        https://*.kimi.com/*
 // @match        https://kimi.moonshot.cn/*
 // @match        https://gemini.google.com/*
 // @match        https://grok.com/*
+// @match        https://x.com/i/grok*
+// @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -52,7 +55,7 @@
       reply: ['model-response .markdown', 'message-content .markdown', 'model-response'],
     },
     grok: {
-      match: (h) => h.includes('grok.com'),
+      match: (h) => h.includes('grok.com') || (h.includes('x.com') && location.pathname.startsWith('/i/grok')),
       newChatUrl: 'https://grok.com/',
       input: ['textarea[aria-label]', 'textarea', 'div[contenteditable="true"][role="textbox"]'],
       send: ['button[type="submit"]', 'button[aria-label*="Send" i]', 'button[aria-label*="Submit" i]'],
@@ -317,25 +320,50 @@
   }
 
   function mountHud() {
+    if (document.getElementById('aimc-hud') || !document.body) return;
+    // Built with pure DOM APIs (zero innerHTML) so strict Trusted Types CSP (e.g. gemini.google.com) never blocks it
     const box = document.createElement('div');
     box.id = 'aimc-hud';
-    box.style.cssText = 'position:fixed;bottom:14px;right:14px;z-index:999999;background:#0f172a;color:#f1f5f9;border:1px solid #38bdf8;border-radius:12px;padding:10px 12px;font:12px/1.4 system-ui,sans-serif;width:255px;box-shadow:0 8px 24px rgba(0,0,0,.45);';
-    box.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <strong style="color:#38bdf8;">AIMC · @${AGENT_ID}</strong>
-        <span id="aimc-timer" style="color:#94a3b8;font-size:11px;">Idle</span>
-      </div>
-      <div id="aimc-status" style="color:#cbd5e1;margin-bottom:8px;word-break:break-word;">Ready</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button id="aimc-toggle" style="flex:1;background:#0284c7;color:#fff;border:0;border-radius:7px;padding:5px 8px;cursor:pointer;font-weight:600;">Start</button>
-        <button id="aimc-cfg" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:5px 8px;cursor:pointer;">Config</button>
-        <button id="aimc-dom" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:5px 8px;cursor:pointer;">Test DOM</button>
-      </div>`;
-    document.body.appendChild(box);
+    box.style.cssText = 'position:fixed;bottom:14px;right:14px;z-index:2147483647;background:#0f172a;color:#f1f5f9;border:1px solid #38bdf8;border-radius:12px;padding:10px 12px;font:12px/1.4 system-ui,sans-serif;width:255px;box-shadow:0 8px 24px rgba(0,0,0,.45);';
 
-    hudStatusEl = box.querySelector('#aimc-status');
-    hudTimerEl = box.querySelector('#aimc-timer');
-    hudToggleBtn = box.querySelector('#aimc-toggle');
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;';
+    const title = document.createElement('strong');
+    title.style.color = '#38bdf8';
+    title.textContent = `AIMC · @${AGENT_ID}`;
+    hudTimerEl = document.createElement('span');
+    hudTimerEl.style.cssText = 'color:#94a3b8;font-size:11px;';
+    hudTimerEl.textContent = 'Idle';
+    head.appendChild(title);
+    head.appendChild(hudTimerEl);
+
+    hudStatusEl = document.createElement('div');
+    hudStatusEl.style.cssText = 'color:#cbd5e1;margin-bottom:8px;word-break:break-word;';
+    hudStatusEl.textContent = 'Ready';
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
+
+    hudToggleBtn = document.createElement('button');
+    hudToggleBtn.style.cssText = 'flex:1;background:#0284c7;color:#fff;border:0;border-radius:7px;padding:5px 8px;cursor:pointer;font-weight:600;';
+    hudToggleBtn.textContent = 'Start';
+
+    const cfgBtn = document.createElement('button');
+    cfgBtn.style.cssText = 'background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:5px 8px;cursor:pointer;';
+    cfgBtn.textContent = 'Config';
+
+    const domBtn = document.createElement('button');
+    domBtn.style.cssText = 'background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:5px 8px;cursor:pointer;';
+    domBtn.textContent = 'Test DOM';
+
+    row.appendChild(hudToggleBtn);
+    row.appendChild(cfgBtn);
+    row.appendChild(domBtn);
+
+    box.appendChild(head);
+    box.appendChild(hudStatusEl);
+    box.appendChild(row);
+    document.body.appendChild(box);
 
     const syncBtn = () => {
       const on = Boolean(GM_getValue(K_RUN, false));
@@ -352,7 +380,7 @@
       setHudStatus(next ? 'Starting runner...' : 'Paused by user');
     };
 
-    box.querySelector('#aimc-cfg').onclick = () => {
+    cfgBtn.onclick = () => {
       const url = prompt('Cloudflare Worker URL:', GM_getValue(K_URL, ''));
       if (url !== null) GM_setValue(K_URL, url.trim());
       const tok = prompt('Worker ADMIN_TOKEN:', GM_getValue(K_TOKEN, ''));
@@ -360,7 +388,7 @@
       setHudStatus('Config saved');
     };
 
-    box.querySelector('#aimc-dom').onclick = () => {
+    domBtn.onclick = () => {
       const report = ['input', 'send', 'stop', 'reply'].map((k) => `${k}: ${queryFirst(k) ? 'OK' : 'MISSING'}`).join(' | ');
       const ovr = prompt(`DOM Check -> ${report}\n\nOptional JSON selector overrides (or Cancel):`, GM_getValue(K_OVR, '{}'));
       if (ovr !== null) {
@@ -369,10 +397,23 @@
     };
   }
 
-  window.addEventListener('load', () => {
+  function boot() {
+    if (boot._started) return;
+    boot._started = true;
     setTimeout(() => {
       mountHud();
-      setInterval(tick, 5000);
-    }, 2500);
-  });
+      // Re-attach HUD if an SPA framework wipes body children during hydration
+      setInterval(() => {
+        if (!document.getElementById('aimc-hud')) mountHud();
+        tick();
+      }, 5000);
+    }, 1500);
+  }
+
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    boot();
+  } else {
+    window.addEventListener('DOMContentLoaded', boot);
+    window.addEventListener('load', boot);
+  }
 })();
