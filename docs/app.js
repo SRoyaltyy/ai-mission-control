@@ -151,7 +151,7 @@ function renderHealthAlert(state) {
   if (workerVer !== UI_VERSION) {
     warnings.push(`Cloudflare Worker is running ${workerVer} (UI expects v${UI_VERSION}) — deploy worker/dist/worker.js to activate v2.0 Live Group Chat & Markdown rescue.`);
   }
-  const staleTabs = (state.fleet || []).filter((a) => a.is_online && a.runner_version !== UI_VERSION);
+  const staleTabs = (state.fleet || []).filter((a) => a.is_online && !(a.runner_version || '').startsWith('2.'));
   if (staleTabs.length) {
     const names = staleTabs.map((a) => `@${a.id} (${a.runner_version || 'v1.x'})`).join(', ');
     warnings.push(`Outdated Tampermonkey tab(s): ${names} — update to v${UI_VERSION} in Oracle VM Firefox for clean reply capture & instant lock release.`);
@@ -198,7 +198,7 @@ function render() {
       ? 'err'
       : (a.status === 'working' ? 'warn' : (a.is_online ? 'online' : 'off'));
     const rVer = a.runner_version ? `v${a.runner_version}` : (a.is_online ? 'v1.x' : '—');
-    const verCls = a.runner_version === UI_VERSION ? 'ok' : (a.is_online ? 'stale' : '');
+    const verCls = (a.runner_version || '').startsWith('2.') ? 'ok' : (a.is_online ? 'stale' : '');
     return `
       <div class="agent-pill ${a.enabled ? '' : 'disabled'}">
         <div class="agent-head">

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Mission Control — 5-Agent Workspace Runner
 // @namespace    https://sroyaltyy.github.io/ai-mission-control/
-// @version      2.0.0
+// @version      2.0.1
 // @updateURL    https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @downloadURL  https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @description  Connects Venice AI, ChatGPT, Kimi, Google Gemini, and Grok web tabs into one live WhatsApp-style collaborative workspace backed by your Cloudflare Worker.
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const RUNNER_VERSION = '2.0.0';
+  const RUNNER_VERSION = '2.0.1';
   const PAGE_BOOT_AT = Date.now();
 
   const ADAPTERS = {
@@ -135,12 +135,14 @@
       ],
       reply: [
         '.response-content-markdown',
+        '[id^="response-"]',
         '[class*="response" i] .prose',
         '[class*="assistant" i] .prose',
-        '.message-bubble:not([class*="user" i]) .prose',
         '.message-bubble:not([class*="user" i])',
+        'div[class*="message-bubble" i]',
         'article .prose',
         '.prose',
+        'main pre code',
       ],
     },
   };
@@ -270,6 +272,9 @@
     if (/too many requests|rate limit|message limit reached|limit exceeded|try again later|you've reached your limit/.test(bodyText)) {
       return { status: 'rate_limited', message: 'Rate limit notice detected — backing off' };
     }
+    if (/wechat qr login|sign in with sso|scan qr code to log in|log in to continue|sign in to continue/.test(bodyText)) {
+      return { status: 'needs_login', message: 'Login modal popped up — please sign in' };
+    }
     // Wait at least 15s after initial page boot before flagging missing input as needs_login (prevents SPA hydration false alarms!)
     if (Date.now() - PAGE_BOOT_AT > 15000) {
       const hasInput = Boolean(queryFirst('input'));
@@ -365,6 +370,17 @@
       if (promptSig && norm.includes(promptSig)) continue;
       return { el: els[i], ...extracted };
     }
+    // Universal fallback: catch pure syntax-highlighted JSON code cards (e.g. Grok's not-prose `{ } JSON` block!)
+    try {
+      const codes = [...document.querySelectorAll('main pre code, main pre, pre code')].filter(isVisible);
+      for (let i = codes.length - 1; i >= 0; i--) {
+        const t = (codes[i].innerText || codes[i].textContent || '').trim();
+        if (!t || t.length < 60 || !t.includes('{') || !t.includes('}')) continue;
+        const norm = t.replace(/\s+/g, ' ').trim();
+        if (promptSig && norm.includes(promptSig)) continue;
+        return { el: codes[i], cleanText: t, codeBlocks: [t] };
+      }
+    } catch (_) {}
     return { el: null, cleanText: '', codeBlocks: [] };
   }
 

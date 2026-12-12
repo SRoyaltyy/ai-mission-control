@@ -46,7 +46,7 @@ def main() -> None:
 
     # Check Tampermonkey v2.0 hardening & Trusted Types CSP safety (ZERO innerHTML!)
     tm = (ROOT / "runner" / "ai-workspace-runner.user.js").read_text(encoding="utf-8")
-    assert_true("@version      2.0.0" in tm, "Tampermonkey runner version is 2.0.0")
+    assert_true("@version      2.0." in tm, "Tampermonkey runner version is 2.0.x")
     assert_true("@updateURL" in tm and "@downloadURL" in tm, "Tampermonkey includes auto-update URLs")
     assert_true(".innerHTML" not in tm, "Tampermonkey runner has ZERO .innerHTML usage (Trusted Types CSP safe)")
     assert_true("/api/runner/release" in tm, "Tampermonkey calls /api/runner/release immediately on error")
