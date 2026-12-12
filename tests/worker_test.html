@@ -175,13 +175,52 @@
       assert(csv.status === 200 && String(csv.data).includes('ELI5 Takeaway'), 'CSV export includes ELI5 Takeaway column');
       assert(sheetEvents.length >= 4, `Google Sheets webhook received ${sheetEvents.length} live sync events`);
 
-      // 13. Verify Tampermonkey runner & Dashboard JS parse cleanly in V8 with ZERO syntax errors!
+      // 13. Test 1-on-1 Live Explainer Chat with Venice (works 24/7 even on completed missions, ZERO JSON required!)
+      await call('PATCH', '/api/goal', { status: 'completed' });
+      const venIdle = await call('GET', '/api/runner/next?agent=venice');
+      assert(venIdle.data.action === 'wait' && venIdle.data.wait_seconds === 15, 'Venice uses fast 15s idle poll for responsive Live Explainer');
+
+      const exAsk1 = await call('POST', '/api/explainer/chat', {
+        agent: 'venice',
+        message: 'Explain the 424B5 dilution shelf rule like I am 5!',
+      });
+      assert(exAsk1.status === 200 && exAsk1.data.ok && exAsk1.data.explainer_chat.pending.status === 'pending', 'POST /api/explainer/chat queued question on completed mission');
+
+      const exLease = await call('GET', '/api/runner/next?agent=venice');
+      assert(exLease.data.action === 'prompt' && exLease.data.turn_type === 'explainer' && exLease.data.prompt.includes('424B5'), 'GET /api/runner/next prioritizes Live Explainer on completed mission with full workspace context');
+
+      const exStub = await call('POST', '/api/runner/submit', {
+        agent: 'venice', turn_type: 'explainer', task_id: exLease.data.task_id, raw_response: 'Thinking...',
+      });
+      assert(exStub.data.ok === false, 'Live Explainer rejects short thinking stub cleanly');
+
+      const exLease2 = await call('GET', '/api/runner/next?agent=venice');
+      const exSub1 = await call('POST', '/api/runner/submit', {
+        agent: 'venice',
+        turn_type: 'explainer',
+        task_id: exLease2.data.task_id,
+        raw_response: '0. BASELINE CONCEPTS:\n- 424B5 shelf: a pre-approved stack of brand new shares a company can dump onto the market overnight.\n\n4. ELI5:\nImagine buying rare concert tickets, then the promoter prints 10,000 extra tickets in the parking lot right after you pay.',
+      });
+      assert(exSub1.data.ok === true && exSub1.data.message_count === 2, 'Live Explainer accepts normal plain-English Markdown with ZERO JSON wrapper!');
+
+      const exAsk2 = await call('POST', '/api/explainer/chat', {
+        agent: 'venice',
+        message: 'Got it! And what about the Pokémon card analogy?',
+      });
+      assert(exAsk2.status === 200 && exAsk2.data.ok, 'Multi-turn follow-up queued cleanly');
+      const exLease3 = await call('GET', '/api/runner/next?agent=venice');
+      assert(exLease3.data.prompt.includes('concert tickets'), 'Multi-turn Explainer prompt injects previous 1-on-1 Q&A history!');
+
+      const exClear = await call('DELETE', '/api/explainer/chat');
+      assert(exClear.data.ok && exClear.data.explainer_chat.messages.length === 0 && exClear.data.explainer_chat.pending === null, 'DELETE /api/explainer/chat clears history & pending cleanly');
+
+      // 14. Verify Tampermonkey runner & Dashboard JS parse cleanly in V8 with ZERO syntax errors!
       const tmSrc = await (await origFetch('../runner/ai-workspace-runner.user.js')).text();
       new Function(tmSrc);
-      assert(tmSrc.includes("RUNNER_VERSION = '2.0.0'"), 'Tampermonkey runner v2.0.0 parses cleanly in V8 with zero syntax errors');
+      assert(tmSrc.includes("RUNNER_VERSION = '2.0.2'"), 'Tampermonkey runner v2.0.2 parses cleanly in V8 with zero syntax errors');
       const appSrc = await (await origFetch('../docs/app.js')).text();
       new Function(appSrc);
-      assert(appSrc.includes("UI_VERSION = '2.0.0'"), 'Dashboard docs/app.js v2.0.0 parses cleanly in V8 with zero syntax errors');
+      assert(appSrc.includes("UI_VERSION = '2.0.0'") && appSrc.includes('/api/explainer/chat'), 'Dashboard docs/app.js v2.0.0 + Ask Venice UI parses cleanly in V8 with zero syntax errors');
     } catch (err) {
       failed++;
       logs.push('[ERROR] ' + String(err && err.stack ? err.stack : err));

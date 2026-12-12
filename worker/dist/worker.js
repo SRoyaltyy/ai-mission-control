@@ -624,6 +624,59 @@ function buildExecutionPrompt(mission, task, agentId) {
   ].filter(Boolean).join('\n');
 }
 
+function buildExplainerPrompt(mission, question, agentId = 'venice') {
+  const bb = mission.blackboard || { facts: [], messages: [] };
+  const consensus = mission.consensus_brief || { agreed: [], open_debates: [] };
+  const chat = (mission.explainer_chat && Array.isArray(mission.explainer_chat.messages))
+    ? mission.explainer_chat.messages
+    : [];
+
+  const agreedBlock = (consensus.agreed || []).slice(-12).map((x) => `- ${x}`).join('\n');
+  const debateBlock = (consensus.open_debates || []).slice(-8).map((x) => `- ${x}`).join('\n');
+  const factsBlock = (bb.facts || []).slice(-15).map((f) => `- [@${f.by_agent}/${f.task_id}] ${f.fact}`).join('\n');
+  const groupBlock = (bb.messages || []).slice(-10)
+    .map((m) => `- @${m.from_agent} → @${m.to_agent} (${m.task_id || 'group'}): ${m.message}`)
+    .join('\n');
+  const taskSummaryBlock = (mission.tasks || [])
+    .map((t) => `- [${t.id}] ${t.title}: ${t.status}${t.completed_by ? ` (by @${t.completed_by})` : ''}`)
+    .join('\n');
+
+  // Exclude the very last user message if it duplicates `question`, keep prior turns for multi-turn continuity
+  const priorTurns = chat.slice(0, -1).slice(-10)
+    .map((m) => `${m.role === 'user' ? 'OWNER' : '@' + agentId.toUpperCase()}: ${m.text}`)
+    .join('\n\n');
+
+  return [
+    `You are @${agentId} (Venice AI), acting as the owner's personal LIVE EXPLAINER directly inside AI Mission Control.`,
+    'You are having a normal, direct 1-on-1 conversation with the human owner who is looking at this Mission Control page right now.',
+    '',
+    '=== LIVE WORKSPACE CONTEXT (WHAT IS HAPPENING ON THIS PAGE) ===',
+    `GOAL TITLE: ${mission.title || 'No active goal'}`,
+    `STATUS: ${(mission.status || 'idle').toUpperCase()} (${mission.progress ? `${mission.progress.done}/${mission.progress.total} turns, ${mission.progress.weighted_percent}%` : '0%'})`,
+    mission.objective ? `GOAL OBJECTIVE: ${mission.objective.slice(0, 1200)}` : '',
+    taskSummaryBlock ? `CURRENT TURNS:\n${taskSummaryBlock}` : '',
+    agreedBlock ? `PINNED TEAM CONSENSUS:\n${agreedBlock}` : '',
+    debateBlock ? `OPEN DEBATES:\n${debateBlock}` : '',
+    factsBlock ? `SHARED VERIFIED FACTS:\n${factsBlock}` : '',
+    groupBlock ? `RECENT GROUP CHAT MESSAGES:\n${groupBlock}` : '',
+    mission.final_deliverable ? `FINAL DELIVERABLE:\n${String(mission.final_deliverable).slice(0, 6000)}` : '',
+    '',
+    priorTurns ? `=== YOUR PREVIOUS 1-ON-1 CHAT WITH THE OWNER ===\n${priorTurns}\n` : '',
+    `=== OWNER'S NEW MESSAGE TO YOU ===\n${question}`,
+    '',
+    'HOW TO REPLY (IMPORTANT!):',
+    '1. Reply in NORMAL, CONVERSATIONAL PLAIN ENGLISH — do NOT wrap your answer in JSON or code blocks!',
+    '2. ZERO robot-speak or unexplained jargon! Define any technical term simply on the spot.',
+    '3. Whenever explaining a concept, consensus, or walkthrough, use the owner\'s ADHD-friendly 5-part format with short scannable bullets:',
+    '   0. BASELINE CONCEPTS (define every technical term in 1 plain line)',
+    '   1. GOAL (why this exists in real life)',
+    '   2. WHAT SHOULD HAPPEN (normal correct behavior)',
+    '   3. WHAT SHOULD NOT HAPPEN (failure traps)',
+    '   4. ELI5 (a vivid everyday story analogy like a school dance, Pokémon cards, or a lemonade stand — NOT a textbook summary!)',
+    '4. For quick conversational follow-ups, answer directly and warmly while keeping bullets short and crystal-clear.',
+  ].filter(Boolean).join('\n');
+}
+
 // --- 4-Layer Indestructible JSON Repair & Extraction Engine ---
 
 function repairJsonString(raw) {
@@ -1016,6 +1069,7 @@ const KV_AGENTS = 'mission:agents';
 const KV_HISTORY = 'mission:history';
 const HEARTBEAT_KV_THROTTLE_MS = 3.5 * 60 * 1000;
 const PLAN_LEASE_TIMEOUT_MS = 10 * 60 * 1000;
+const EXPLAINER_LEASE_TIMEOUT_MS = 5 * 60 * 1000;
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -1074,6 +1128,7 @@ function createEmptyMission(env) {
     progress: computeProgress([]),
     consensus_brief: { agreed: [], open_debates: [] },
     blackboard: { facts: [], messages: [] },
+    explainer_chat: { agent: 'venice', messages: [], pending: null },
     last_validation_error: null,
     final_deliverable: null,
     turns_completed: 0,
@@ -1094,6 +1149,8 @@ async function loadState(env) {
   }
   if (!mission.blackboard) mission.blackboard = { facts: [], messages: [] };
   if (!mission.consensus_brief) mission.consensus_brief = { agreed: [], open_debates: [] };
+  if (!mission.explainer_chat) mission.explainer_chat = { agent: 'venice', messages: [], pending: null };
+  if (!Array.isArray(mission.explainer_chat.messages)) mission.explainer_chat.messages = [];
   if (!Array.isArray(mission.plan_failed_agents)) mission.plan_failed_agents = [];
   mission.progress = computeProgress(mission.tasks || []);
   return { mission, agents };
@@ -1338,6 +1395,11 @@ export default {
             unlocked++;
           }
         }
+        if (mission.explainer_chat && mission.explainer_chat.pending && mission.explainer_chat.pending.status === 'leased') {
+          mission.explainer_chat.pending.status = 'pending';
+          mission.explainer_chat.pending.leased_at = null;
+          unlocked++;
+        }
         if (mission.status === 'planning' && !(mission.tasks || []).length) {
           activateFallbackGroupDag(mission, agents, 'Unstick triggered instant Group Discussion!');
         } else if (mission.status === 'error' || (mission.status === 'paused' && (mission.tasks || []).length)) {
@@ -1487,6 +1549,72 @@ export default {
         return json({ ok: true, spawned, mission });
       }
 
+      // POST /api/explainer/chat — Owner sends a direct 1-on-1 chat message to Venice (works 24/7 even on completed/paused missions!)
+      if (request.method === 'POST' && path === '/api/explainer/chat') {
+        const body = await request.json();
+        const text = String(body.message || '').trim();
+        if (!text) return json({ ok: false, error: 'Message cannot be empty.' }, 400);
+
+        const rawAgent = String(body.agent || 'venice').toLowerCase().replace(/^@/, '');
+        const targetAgent = AGENT_REGISTRY[rawAgent] ? rawAgent : 'venice';
+        const { mission } = await loadState(env);
+        const now = Date.now();
+        const nowIso = new Date(now).toISOString();
+
+        const ec = mission.explainer_chat;
+        if (ec.pending && !body.force) {
+          const pendingAge = ec.pending.created_at ? (now - Date.parse(ec.pending.created_at)) : 0;
+          if (pendingAge < 3 * 60 * 1000) {
+            return json({
+              ok: false,
+              error: `@${ec.pending.agent || targetAgent} is still answering your previous question. Wait a moment or click Cancel.`,
+              explainer_chat: ec,
+            }, 409);
+          }
+        }
+
+        const reqId = `ex-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        ec.agent = targetAgent;
+        ec.messages.push({
+          id: `u-${reqId}`,
+          role: 'user',
+          agent: targetAgent,
+          ts: nowIso,
+          text: text.slice(0, 4000),
+        });
+        if (ec.messages.length > 60) ec.messages = ec.messages.slice(-60);
+        ec.pending = {
+          id: reqId,
+          agent: targetAgent,
+          question: text.slice(0, 4000),
+          created_at: nowIso,
+          status: 'pending',
+          leased_at: null,
+          attempts: 0,
+          last_error: null,
+        };
+
+        addLog(mission, 'info', `Owner asked @${targetAgent} in Live Explainer.`, 'human');
+        await saveMission(env, mission);
+        return json({ ok: true, explainer_chat: ec });
+      }
+
+      // DELETE /api/explainer/chat — Clear 1-on-1 Explainer chat history (or cancel pending only with ?pending_only=1)
+      if (request.method === 'DELETE' && path === '/api/explainer/chat') {
+        const { mission } = await loadState(env);
+        const pendingOnly = url.searchParams.get('pending_only') === '1';
+        if (pendingOnly) {
+          mission.explainer_chat.pending = null;
+          addLog(mission, 'info', 'Cancelled pending Live Explainer question.', 'human');
+        } else {
+          mission.explainer_chat.messages = [];
+          mission.explainer_chat.pending = null;
+          addLog(mission, 'info', 'Cleared Live Explainer 1-on-1 chat history.', 'human');
+        }
+        await saveMission(env, mission);
+        return json({ ok: true, explainer_chat: mission.explainer_chat });
+      }
+
       // POST /api/sheets/resync
       if (request.method === 'POST' && path === '/api/sheets/resync') {
         const { mission } = await loadState(env);
@@ -1532,6 +1660,14 @@ export default {
               releasedLock = true;
             }
           }
+          if (mission.explainer_chat && mission.explainer_chat.pending
+            && mission.explainer_chat.pending.status === 'leased'
+            && (mission.explainer_chat.pending.agent || 'venice') === agentId) {
+            mission.explainer_chat.pending.status = 'pending';
+            mission.explainer_chat.pending.leased_at = null;
+            mission.explainer_chat.pending.last_error = `Auto-released on @${agentId} ${nextStatus}: ${nextMsg}`;
+            releasedLock = true;
+          }
           if (releasedLock) await saveMission(env, mission);
         }
 
@@ -1566,7 +1702,15 @@ export default {
         a.last_kv_heartbeat_at = a.last_seen_at;
 
         let released = false;
-        if (body.turn_type === 'plan' || body.task_id === '__PLAN__') {
+        if (body.turn_type === 'explainer' || String(body.task_id || '').startsWith('__EXPLAIN_')) {
+          if (mission.explainer_chat && mission.explainer_chat.pending) {
+            mission.explainer_chat.pending.status = 'pending';
+            mission.explainer_chat.pending.leased_at = null;
+            mission.explainer_chat.pending.last_error = errMsg;
+            addLog(mission, 'warn', `@${agentId} released Live Explainer turn (${errMsg}). Ready to retry.`, agentId);
+            released = true;
+          }
+        } else if (body.turn_type === 'plan' || body.task_id === '__PLAN__') {
           if (mission.plan_in_progress_by === agentId) {
             mission.plan_in_progress_by = null;
             mission.plan_started_at = null;
@@ -1602,8 +1746,33 @@ export default {
         const cooldown = randomBetween(a.min_cooldown_sec, a.max_cooldown_sec);
 
         if (!a.enabled) return json({ ok: true, action: 'wait', wait_seconds: 90, reason: 'agent_disabled' });
+
+        // Priority Lane: 1-on-1 Live Explainer Chat (runs 24/7 even when mission is completed/paused/idle!)
+        const pendingExplain = mission.explainer_chat && mission.explainer_chat.pending;
+        if (pendingExplain && (pendingExplain.agent || 'venice') === agentId) {
+          const leaseExpired = !pendingExplain.leased_at || (now - Date.parse(pendingExplain.leased_at)) > EXPLAINER_LEASE_TIMEOUT_MS;
+          if (pendingExplain.status === 'pending' || leaseExpired) {
+            pendingExplain.status = 'leased';
+            pendingExplain.leased_at = new Date(now).toISOString();
+            pendingExplain.attempts = (pendingExplain.attempts || 0) + 1;
+            addLog(mission, 'info', `Leased Live Explainer question to @${agentId}.`, agentId);
+            await saveMission(env, mission);
+            return json({
+              ok: true,
+              action: 'prompt',
+              turn_type: 'explainer',
+              goal_id: mission.id || 'workspace',
+              task_id: `__EXPLAIN_${pendingExplain.id}`,
+              fresh_chat: false,
+              cooldown_seconds: 12,
+              prompt: buildExplainerPrompt(mission, pendingExplain.question, agentId),
+            });
+          }
+        }
+
+        const idleWait = agentId === 'venice' ? 15 : 45;
         if (!mission.id || mission.status === 'idle' || mission.status === 'paused' || mission.status === 'completed') {
-          return json({ ok: true, action: 'wait', wait_seconds: 45, reason: `mission_${mission.status}` });
+          return json({ ok: true, action: 'wait', wait_seconds: idleWait, reason: `mission_${mission.status}` });
         }
 
         const recentTurns = pruneRecentTurns(a.turn_timestamps, now);
@@ -1664,7 +1833,7 @@ export default {
               mission.status = 'completed';
               await saveMission(env, mission);
             }
-            return json({ ok: true, action: 'wait', wait_seconds: 35, reason: 'no_ready_tasks_for_agent' });
+            return json({ ok: true, action: 'wait', wait_seconds: agentId === 'venice' ? 15 : 35, reason: 'no_ready_tasks_for_agent' });
           }
 
           nextTask.status = 'in_progress';
@@ -1706,8 +1875,41 @@ export default {
         a.turns_completed = (a.turns_completed || 0) + 1;
         a.turn_timestamps = [...pruneRecentTurns(a.turn_timestamps), nowIso];
 
+        const turnType = body.turn_type || (body.task_id === '__PLAN__' ? 'plan' : (String(body.task_id || '').startsWith('__EXPLAIN_') ? 'explainer' : 'execute'));
+
+        // Handle 1-on-1 Live Explainer Submission (Plain Markdown — ZERO JSON required!)
+        if (turnType === 'explainer') {
+          const replyText = String(body.raw_response || '').trim();
+          const isStub = replyText.length < 15
+            || (/^(thinking|reasoning|searching|generating|loading|please wait|analyzing)/i.test(replyText) && replyText.length < 140);
+          if (isStub) {
+            if (mission.explainer_chat && mission.explainer_chat.pending) {
+              mission.explainer_chat.pending.status = 'pending';
+              mission.explainer_chat.pending.leased_at = null;
+              mission.explainer_chat.pending.last_error = 'Empty or stub reply';
+            }
+            addLog(mission, 'warn', `Live Explainer rejected stub reply from @${agentId} (${replyText.length} chars).`, agentId);
+            await Promise.all([saveMission(env, mission), saveAgents(env, agents)]);
+            return json({ ok: false, retryable: true, error: 'Empty or stub explainer reply.', cooldown_seconds: 12 });
+          }
+
+          const ec = mission.explainer_chat;
+          ec.messages.push({
+            id: `a-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+            role: 'assistant',
+            agent: agentId,
+            ts: nowIso,
+            text: replyText.slice(0, 14000),
+          });
+          if (ec.messages.length > 60) ec.messages = ec.messages.slice(-60);
+          ec.pending = null;
+          a.status_message = 'Answered Live Explainer';
+          addLog(mission, 'info', `@${agentId} replied in Live Explainer (${replyText.length} chars).`, agentId);
+          await Promise.all([saveMission(env, mission), saveAgents(env, agents)]);
+          return json({ ok: true, turn_type: 'explainer', message_count: ec.messages.length, cooldown_seconds: 12 });
+        }
+
         const parsed = extractJsonPayload(body.raw_response, body.code_blocks);
-        const turnType = body.turn_type || (body.task_id === '__PLAN__' ? 'plan' : 'execute');
 
         // Handle Plan Submission
         if (turnType === 'plan') {

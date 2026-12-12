@@ -35,7 +35,7 @@ def main() -> None:
     assert_true(len(dupes) == 0, f"Zero duplicate top-level identifiers in bundle (dupes={dupes})")
 
     # Verify v2.0 key resilience features exist in bundle
-    for feat in ["/api/runner/release", "/api/goal/unlock", "/api/fleet/pacing", "rescueMarkdownAsExecution", "buildFallbackGroupDag", "consensus_brief"]:
+    for feat in ["/api/runner/release", "/api/goal/unlock", "/api/fleet/pacing", "/api/explainer/chat", "buildExplainerPrompt", "rescueMarkdownAsExecution", "buildFallbackGroupDag", "consensus_brief"]:
         assert_true(feat in bundle, f"Worker bundle includes v2.0 feature: {feat}")
 
     # Check all 5 agents exist across Worker, Dashboard, and Tampermonkey runner

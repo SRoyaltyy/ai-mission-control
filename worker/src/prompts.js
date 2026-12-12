@@ -255,6 +255,59 @@ export function buildExecutionPrompt(mission, task, agentId) {
   ].filter(Boolean).join('\n');
 }
 
+export function buildExplainerPrompt(mission, question, agentId = 'venice') {
+  const bb = mission.blackboard || { facts: [], messages: [] };
+  const consensus = mission.consensus_brief || { agreed: [], open_debates: [] };
+  const chat = (mission.explainer_chat && Array.isArray(mission.explainer_chat.messages))
+    ? mission.explainer_chat.messages
+    : [];
+
+  const agreedBlock = (consensus.agreed || []).slice(-12).map((x) => `- ${x}`).join('\n');
+  const debateBlock = (consensus.open_debates || []).slice(-8).map((x) => `- ${x}`).join('\n');
+  const factsBlock = (bb.facts || []).slice(-15).map((f) => `- [@${f.by_agent}/${f.task_id}] ${f.fact}`).join('\n');
+  const groupBlock = (bb.messages || []).slice(-10)
+    .map((m) => `- @${m.from_agent} → @${m.to_agent} (${m.task_id || 'group'}): ${m.message}`)
+    .join('\n');
+  const taskSummaryBlock = (mission.tasks || [])
+    .map((t) => `- [${t.id}] ${t.title}: ${t.status}${t.completed_by ? ` (by @${t.completed_by})` : ''}`)
+    .join('\n');
+
+  // Exclude the very last user message if it duplicates `question`, keep prior turns for multi-turn continuity
+  const priorTurns = chat.slice(0, -1).slice(-10)
+    .map((m) => `${m.role === 'user' ? 'OWNER' : '@' + agentId.toUpperCase()}: ${m.text}`)
+    .join('\n\n');
+
+  return [
+    `You are @${agentId} (Venice AI), acting as the owner's personal LIVE EXPLAINER directly inside AI Mission Control.`,
+    'You are having a normal, direct 1-on-1 conversation with the human owner who is looking at this Mission Control page right now.',
+    '',
+    '=== LIVE WORKSPACE CONTEXT (WHAT IS HAPPENING ON THIS PAGE) ===',
+    `GOAL TITLE: ${mission.title || 'No active goal'}`,
+    `STATUS: ${(mission.status || 'idle').toUpperCase()} (${mission.progress ? `${mission.progress.done}/${mission.progress.total} turns, ${mission.progress.weighted_percent}%` : '0%'})`,
+    mission.objective ? `GOAL OBJECTIVE: ${mission.objective.slice(0, 1200)}` : '',
+    taskSummaryBlock ? `CURRENT TURNS:\n${taskSummaryBlock}` : '',
+    agreedBlock ? `PINNED TEAM CONSENSUS:\n${agreedBlock}` : '',
+    debateBlock ? `OPEN DEBATES:\n${debateBlock}` : '',
+    factsBlock ? `SHARED VERIFIED FACTS:\n${factsBlock}` : '',
+    groupBlock ? `RECENT GROUP CHAT MESSAGES:\n${groupBlock}` : '',
+    mission.final_deliverable ? `FINAL DELIVERABLE:\n${String(mission.final_deliverable).slice(0, 6000)}` : '',
+    '',
+    priorTurns ? `=== YOUR PREVIOUS 1-ON-1 CHAT WITH THE OWNER ===\n${priorTurns}\n` : '',
+    `=== OWNER'S NEW MESSAGE TO YOU ===\n${question}`,
+    '',
+    'HOW TO REPLY (IMPORTANT!):',
+    '1. Reply in NORMAL, CONVERSATIONAL PLAIN ENGLISH — do NOT wrap your answer in JSON or code blocks!',
+    '2. ZERO robot-speak or unexplained jargon! Define any technical term simply on the spot.',
+    '3. Whenever explaining a concept, consensus, or walkthrough, use the owner\'s ADHD-friendly 5-part format with short scannable bullets:',
+    '   0. BASELINE CONCEPTS (define every technical term in 1 plain line)',
+    '   1. GOAL (why this exists in real life)',
+    '   2. WHAT SHOULD HAPPEN (normal correct behavior)',
+    '   3. WHAT SHOULD NOT HAPPEN (failure traps)',
+    '   4. ELI5 (a vivid everyday story analogy like a school dance, Pokémon cards, or a lemonade stand — NOT a textbook summary!)',
+    '4. For quick conversational follow-ups, answer directly and warmly while keeping bullets short and crystal-clear.',
+  ].filter(Boolean).join('\n');
+}
+
 // --- 4-Layer Indestructible JSON Repair & Extraction Engine ---
 
 export function repairJsonString(raw) {

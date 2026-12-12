@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Mission Control — 5-Agent Workspace Runner
 // @namespace    https://sroyaltyy.github.io/ai-mission-control/
-// @version      2.0.1
+// @version      2.0.2
 // @updateURL    https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @downloadURL  https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @description  Connects Venice AI, ChatGPT, Kimi, Google Gemini, and Grok web tabs into one live WhatsApp-style collaborative workspace backed by your Cloudflare Worker.
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const RUNNER_VERSION = '2.0.1';
+  const RUNNER_VERSION = '2.0.2';
   const PAGE_BOOT_AT = Date.now();
 
   const ADAPTERS = {
@@ -254,10 +254,10 @@
     return found && depth === 0;
   }
 
-  function isThinkingStub(text) {
+  function isThinkingStub(text, minLen = 40) {
     const s = String(text || '').trim();
     if (!s) return true;
-    if (s.length < 40) return true;
+    if (s.length < minLen) return true;
     if (/^(thinking|reasoning|searching|generating|loading|analyzing|thought for \d|let me think)/i.test(s) && s.length < 220 && !s.includes('{')) {
       return true;
     }
@@ -384,8 +384,9 @@
     return { el: null, cleanText: '', codeBlocks: [] };
   }
 
-  async function waitForReply(inputEl, prevCount, prevText, promptSig, taskId, timeoutMs = 8 * 60 * 1000) {
+  async function waitForReply(inputEl, prevCount, prevText, promptSig, taskId, turnType = 'execute', timeoutMs = 8 * 60 * 1000) {
     const start = Date.now();
+    const isExplainer = turnType === 'explainer';
     let lastText = '';
     let lastBlocks = [];
     let stableSince = 0;
@@ -420,15 +421,20 @@
         continue;
       }
 
-      const isNewReply = Boolean(curText) && curText !== prevText && !isThinkingStub(curText) && (curCount > prevCount || curText.length >= 60);
-      const hasJson = curBlocks.length > 0 || hasBalancedJsonObject(curText);
+      const minLen = isExplainer ? 20 : 40;
+      const isNewReply = Boolean(curText) && curText !== prevText && !isThinkingStub(curText, minLen)
+        && (curCount > prevCount || curText.length >= (isExplainer ? 25 : 60));
+      const hasJson = !isExplainer && (curBlocks.length > 0 || hasBalancedJsonObject(curText));
 
       if (isNewReply) {
         if (!generating && curText === lastText) {
           if (!stableSince) stableSince = Date.now();
           const stableMs = Date.now() - stableSince;
-          // Fast submit (5s stability) when balanced JSON is ready; 12s stability (after 25s) for prose replies
-          if ((hasJson && stableMs >= 5000) || (elapsed >= 25000 && stableMs >= 12000)) {
+          // Explainer mode: snappy 4s stability (no JSON wait); DAG mode: 5s for JSON or 12s for prose
+          const ready = isExplainer
+            ? (elapsed >= 6000 && stableMs >= 4000)
+            : ((hasJson && stableMs >= 5000) || (elapsed >= 25000 && stableMs >= 12000));
+          if (ready) {
             return { rawReply: curText, codeBlocks: curBlocks };
           }
         } else {
@@ -439,7 +445,7 @@
       }
     }
 
-    if (lastText && lastText !== prevText && !isThinkingStub(lastText)) {
+    if (lastText && lastText !== prevText && !isThinkingStub(lastText, isExplainer ? 20 : 40)) {
       return { rawReply: lastText, codeBlocks: lastBlocks };
     }
     throw new Error('Timed out (8m) waiting for assistant reply.');
@@ -524,7 +530,7 @@
       await setInputValue(inputEl, turn.prompt);
       await triggerSend(inputEl);
 
-      const { rawReply, codeBlocks } = await waitForReply(inputEl, prevCount, prevText, promptSig, turn.task_id);
+      const { rawReply, codeBlocks } = await waitForReply(inputEl, prevCount, prevText, promptSig, turn.task_id, turn.turn_type || 'execute');
       setHudStatus(`Submitting ${turn.task_id}...`);
       const res = await workerFetch('POST', '/api/runner/submit', {
         agent: AGENT_ID,
@@ -580,7 +586,7 @@
       if (next.action === 'prompt') {
         await runTurn(next);
       } else {
-        const waitSec = Math.max(20, Number(next.wait_seconds || 35));
+        const waitSec = Math.max(10, Number(next.wait_seconds || 35));
         nextPollAt = Date.now() + waitSec * 1000;
         setHudStatus(`Idle (${next.reason || 'waiting'}) · ${waitSec}s`);
       }

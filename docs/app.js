@@ -67,6 +67,13 @@ const DEMO_STATE = {
     logs: [
       { ts: new Date().toISOString(), level: 'info', agent: 'venice', text: 'Leased [R2_1] "Venice: Red-team critique & trap check" to @venice.' },
     ],
+    explainer_chat: {
+      agent: 'venice',
+      pending: null,
+      messages: [
+        { id: 'demo-1', role: 'assistant', agent: 'venice', ts: new Date().toISOString(), text: 'Hi! I am **@venice**, your 1-on-1 Live Explainer.\n\nAsk me anything about what the team is building here and I will break it down in plain 5-part ADHD / ELI5 English.' },
+      ],
+    },
   },
 };
 
@@ -244,9 +251,143 @@ function render() {
   $('progressBreakdown').textContent = `Active: ${p.in_progress} · Ready: ${p.ready} · Queued: ${p.blocked}${p.failed ? ` · Failed: ${p.failed}` : ''}`;
 
   renderBlackboard(mission, fleet);
+  renderExplainer(mission, fleet);
   renderDag(mission);
   renderDeliverable(mission);
   renderLogs(mission);
+}
+
+function renderSimpleMarkdown(raw) {
+  const safe = esc(raw || '');
+  const lines = safe.split(/\r?\n/);
+  let html = '';
+  let inList = false;
+
+  const fmtInline = (s) => s
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (inList) { html += '</ul>'; inList = false; }
+      continue;
+    }
+    if (/^#{1,4}\s+/.test(trimmed)) {
+      if (inList) { html += '</ul>'; inList = false; }
+      html += `<h4>${fmtInline(trimmed.replace(/^#{1,4}\s+/, ''))}</h4>`;
+    } else if (/^([0-4]\.\s+(?:BASELINE CONCEPTS|GOAL|WHAT SHOULD HAPPEN|WHAT SHOULD NOT HAPPEN|ELI5).*)$/i.test(trimmed)) {
+      if (inList) { html += '</ul>'; inList = false; }
+      html += `<h4>${fmtInline(trimmed)}</h4>`;
+    } else if (/^([-*•])\s+/.test(trimmed)) {
+      if (!inList) { html += '<ul>'; inList = true; }
+      html += `<li>${fmtInline(trimmed.replace(/^([-*•])\s+/, ''))}</li>`;
+    } else {
+      if (inList) { html += '</ul>'; inList = false; }
+      html += `<p>${fmtInline(trimmed)}</p>`;
+    }
+  }
+  if (inList) html += '</ul>';
+  return html || '<p></p>';
+}
+
+function renderExplainer(mission, fleet = []) {
+  const ec = mission.explainer_chat || { agent: 'venice', messages: [], pending: null };
+  const msgs = Array.isArray(ec.messages) ? ec.messages : [];
+  const pending = ec.pending || null;
+  const venice = (fleet || []).find((a) => a.id === 'venice');
+
+  // Tab badge
+  const tabBadge = $('explainerTabBadge');
+  if (tabBadge) {
+    if (pending) {
+      tabBadge.style.display = 'inline-block';
+      tabBadge.textContent = 'typing...';
+    } else if (msgs.length) {
+      tabBadge.style.display = 'inline-block';
+      tabBadge.textContent = String(msgs.length);
+    } else {
+      tabBadge.style.display = 'none';
+    }
+  }
+
+  // Venice live status
+  const dot = $('veniceStatusDot');
+  const stText = $('veniceStatusText');
+  if (dot && stText) {
+    if (!venice || !venice.is_online) {
+      dot.className = 'dot off';
+      stText.className = 'badge warn';
+      stText.textContent = venice ? 'Venice Offline' : 'Demo Mode';
+    } else if (pending || venice.status === 'working') {
+      dot.className = 'dot warn';
+      stText.className = 'badge accent';
+      stText.textContent = 'Venice Explaining...';
+    } else {
+      dot.className = 'dot online';
+      stText.className = 'badge ok';
+      stText.textContent = `Venice Online · ${relTime(venice.last_seen_at)}`;
+    }
+  }
+
+  // Context chips so user sees Venice holds live workspace context
+  const chipsEl = $('explainerContextChips');
+  if (chipsEl) {
+    const agreedCount = (mission.consensus_brief?.agreed || []).length;
+    const factCount = (mission.blackboard?.facts || []).length;
+    const chatCount = (mission.blackboard?.messages || []).length;
+    const hasDeliv = Boolean(mission.final_deliverable);
+    chipsEl.innerHTML = [
+      mission.title ? `Goal: ${mission.title.slice(0, 42)}${mission.title.length > 42 ? '…' : ''}` : 'Workspace Ready',
+      `${agreedCount} Consensus`,
+      `${factCount} Facts`,
+      `${chatCount} Group Msgs`,
+      hasDeliv ? 'Final Deliverable ✓' : `Progress ${mission.progress?.weighted_percent || 0}%`,
+    ].map((c) => `<span class="ctx-chip">${esc(c)}</span>`).join('');
+  }
+
+  // Chat feed
+  const feed = $('explainerFeed');
+  if (feed) {
+    const wasNearBottom = (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 80;
+    const prevCount = Number(feed.dataset.msgCount || '0');
+
+    feed.innerHTML = msgs.map((m) => {
+      const isUser = m.role === 'user';
+      return `
+        <div class="chat-bubble explainer-bubble ${isUser ? 'human' : 'venice'}">
+          <div class="bubble-meta">
+            <strong style="color:${isUser ? '#38bdf8' : '#c084fc'}">${isUser ? 'You' : `@${esc(m.agent || 'venice')} (Live Explainer)`}</strong>
+            <span class="muted" style="font-size:0.72rem;">${relTime(m.ts)}</span>
+          </div>
+          <div class="md-body">${isUser ? `<div class="bubble-body">${esc(m.text)}</div>` : renderSimpleMarkdown(m.text)}</div>
+        </div>`;
+    }).join('') || `
+      <div class="muted" style="padding:28px 16px; text-align:center;">
+        <div style="font-size:0.95rem; color:#e9d5ff; font-weight:600; margin-bottom:6px;">Start a normal 1-on-1 chat with Venice</div>
+        <div>Venice already sees your active Goal, Pinned Consensus, Shared Facts, Group Chat, and Final Deliverable.<br/>Click any starter chip above or type a question below!</div>
+      </div>`;
+
+    feed.dataset.msgCount = String(msgs.length);
+    if (wasNearBottom || msgs.length > prevCount) {
+      feed.scrollTop = feed.scrollHeight;
+    }
+  }
+
+  // Pending bar
+  const pBar = $('explainerPendingBar');
+  const pTxt = $('explainerPendingText');
+  if (pBar && pTxt) {
+    if (pending) {
+      pBar.style.display = 'flex';
+      const stage = pending.status === 'leased'
+        ? `@${pending.agent || 'venice'} is reading the workspace and writing your reply...`
+        : `Queued for @${pending.agent || 'venice'} (picks up within ~15s)...`;
+      pTxt.textContent = stage;
+    } else {
+      pBar.style.display = 'none';
+    }
+  }
 }
 
 function renderBlackboard(mission, fleet = []) {
@@ -424,15 +565,29 @@ function openTaskModal(taskId) {
 function openModal(id) { $(id).classList.add('open'); }
 function closeModal(id) { $(id).classList.remove('open'); }
 
+function switchTab(tab) {
+  document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === tab));
+  document.querySelectorAll('.tab-panel').forEach((p) => { p.style.display = p.id === `tab-${tab}` ? '' : 'none'; });
+}
+
 // Event Wiring
 document.addEventListener('click', async (e) => {
   const closeId = e.target.getAttribute('data-close');
   if (closeId) return closeModal(closeId);
 
-  const tab = e.target.getAttribute('data-tab');
-  if (tab) {
-    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === tab));
-    document.querySelectorAll('.tab-panel').forEach((p) => { p.style.display = p.id === `tab-${tab}` ? '' : 'none'; });
+  const tabBtn = e.target.closest('[data-tab]');
+  if (tabBtn) {
+    switchTab(tabBtn.getAttribute('data-tab'));
+    return;
+  }
+
+  const starterBtn = e.target.closest('[data-starter]');
+  if (starterBtn) {
+    const promptText = starterBtn.getAttribute('data-starter');
+    if (promptText) {
+      $('explainerInput').value = promptText;
+      sendExplainerMessage();
+    }
     return;
   }
 
@@ -572,6 +727,52 @@ async function sendChatMessage() {
 $('btnSendMsg').onclick = sendChatMessage;
 $('msgInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChatMessage(); } });
 
+// 1-on-1 Ask Venice Live Explainer Wiring
+$('btnAskVenice').onclick = () => {
+  switchTab('explainer');
+  setTimeout(() => { if ($('explainerInput')) $('explainerInput').focus(); }, 60);
+};
+
+async function sendExplainerMessage() {
+  const input = $('explainerInput');
+  const msg = (input ? input.value : '').trim();
+  if (!msg) return;
+  try {
+    await api('/api/explainer/chat', {
+      method: 'POST',
+      body: JSON.stringify({ agent: 'venice', message: msg }),
+    });
+    input.value = '';
+    await refreshState(true);
+    toast('Sent to @venice — reply incoming!');
+  } catch (e) { toast(e.message); }
+}
+
+$('btnSendExplainer').onclick = sendExplainerMessage;
+$('explainerInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendExplainerMessage();
+  }
+});
+
+$('btnClearExplainer').onclick = async () => {
+  if (!confirm('Clear your 1-on-1 Venice chat history? (Does not affect the team mission or deliverables.)')) return;
+  try {
+    await api('/api/explainer/chat', { method: 'DELETE' });
+    await refreshState(true);
+    toast('Venice chat cleared');
+  } catch (e) { toast(e.message); }
+};
+
+$('btnCancelExplainer').onclick = async () => {
+  try {
+    await api('/api/explainer/chat?pending_only=1', { method: 'DELETE' });
+    await refreshState(true);
+    toast('Cancelled pending question');
+  } catch (e) { toast(e.message); }
+};
+
 $('btnResync').onclick = async () => {
   try {
     const r = await api('/api/sheets/resync', { method: 'POST' });
@@ -630,4 +831,12 @@ $('btnClearSettings').onclick = () => {
 })();
 
 refreshState(true);
-setInterval(() => { if (!document.hidden && isLiveMode()) refreshState(true); }, 8000);
+let pollTickCount = 0;
+setInterval(() => {
+  if (document.hidden || !isLiveMode()) return;
+  pollTickCount++;
+  const hasPendingExplain = Boolean(currentState.mission && currentState.mission.explainer_chat && currentState.mission.explainer_chat.pending);
+  if (hasPendingExplain || pollTickCount % 2 === 0) {
+    refreshState(true);
+  }
+}, 4000);

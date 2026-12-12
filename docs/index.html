@@ -15,6 +15,7 @@
         <span id="versionBadge" class="badge">UI v2.0.0</span>
       </div>
       <div class="actions">
+        <button id="btnAskVenice" class="venice-btn" title="Open 1-on-1 normal LLM chat with Venice holding full mission context">Ask Venice (ELI5)</button>
         <button id="btnNewGoal" class="primary">+ Set Goal</button>
         <button id="btnPauseResume">Pause</button>
         <button id="btnUnlock" class="small" title="Instantly release stuck locks & kick off Live Group Discussion">Unstick &amp; Heal</button>
@@ -70,6 +71,7 @@
 
     <nav class="tabs">
       <button class="tab-btn active" data-tab="blackboard">Live Group Chat &amp; ELI5</button>
+      <button class="tab-btn venice-tab" data-tab="explainer">Ask Venice (Live Explainer) <span id="explainerTabBadge" class="tab-pill" style="display:none;"></span></button>
       <button class="tab-btn" data-tab="dag">Discussion Rounds / DAG</button>
       <button class="tab-btn" data-tab="deliverable">Final Deliverable</button>
       <button class="tab-btn" data-tab="logs">Activity &amp; Health Logs</button>
@@ -121,6 +123,48 @@
           <div class="card">
             <h3 style="margin-top:0;">Shared Verified Facts</h3>
             <div id="factList"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-explainer" class="tab-panel" style="display:none;">
+        <div class="card chat-shell explainer-shell">
+          <div class="chat-header explainer-header">
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span id="veniceStatusDot" class="dot online"></span>
+                <h3 style="margin:0; color:#d8b4fe;">Ask Venice — 1-on-1 Live Explainer</h3>
+                <span id="veniceStatusText" class="badge">Ready</span>
+              </div>
+              <div class="muted" style="font-size:0.77rem; margin-top:3px;">
+                Normal LLM chat with Venice holding this page's live context (Goal, Consensus, Shared Facts, Group Chat &amp; Final Deliverable).
+              </div>
+              <div id="explainerContextChips" class="context-chips"></div>
+            </div>
+            <div class="actions">
+              <button id="btnClearExplainer" class="small" title="Clear 1-on-1 chat history">Clear Chat</button>
+            </div>
+          </div>
+
+          <div class="starter-chips" id="explainerStarters">
+            <button type="button" class="chip-btn" data-starter="Give me a 5-part ADHD/ELI5 walkthrough of everything the team just built and decided.">Explain everything like I'm 5</button>
+            <button type="button" class="chip-btn" data-starter="What are the top 5 things the team agreed on, and why does each one matter for picking stocks?">What did the team agree on?</button>
+            <button type="button" class="chip-btn" data-starter="Translate the trickiest technical terms in our Shared Facts (like grey-band peer gate, TTL, reciprocal check, and platform laundering) using everyday stories.">Decode the jargon in plain English</button>
+            <button type="button" class="chip-btn" data-starter="Based on this final deliverable, what are the exact next 3 concrete steps we should build next?">What should we build next?</button>
+          </div>
+
+          <div id="explainerFeed" class="chat-feed explainer-feed"></div>
+
+          <div id="explainerPendingBar" class="explainer-pending" style="display:none;">
+            <span id="explainerPendingText">@venice is reading the workspace and explaining...</span>
+            <button id="btnCancelExplainer" class="small">Cancel</button>
+          </div>
+
+          <div class="chat-composer">
+            <div class="composer-row explainer-composer-row">
+              <textarea id="explainerInput" rows="2" placeholder="Ask Venice anything about what's happening on this page... (Enter to send, Shift+Enter for new line)"></textarea>
+              <button id="btnSendExplainer" class="venice-btn">Ask Venice</button>
+            </div>
           </div>
         </div>
       </section>
