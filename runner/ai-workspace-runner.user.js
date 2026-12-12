@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Mission Control — 5-Agent Workspace Runner
 // @namespace    https://sroyaltyy.github.io/ai-mission-control/
-// @version      1.1.1
+// @version      1.1.2
 // @description  Connects Venice AI, ChatGPT, Kimi, Google Gemini, and Grok web tabs into one shared DAG workspace backed by your Cloudflare Worker.
 // @match        https://venice.ai/*
 // @match        https://chatgpt.com/*
@@ -17,6 +17,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @connect      workers.dev
 // @connect      *
 // ==/UserScript==
 
@@ -226,7 +227,13 @@
   }
 
   async function sendHeartbeat(status, message) {
-    try { await workerFetch('POST', '/api/runner/heartbeat', { agent: AGENT_ID, status, message }); } catch (_) {}
+    try {
+      await workerFetch('POST', '/api/runner/heartbeat', { agent: AGENT_ID, status, message });
+      return true;
+    } catch (err) {
+      setHudStatus(`Heartbeat err: ${err.message}`);
+      return false;
+    }
   }
 
   async function runTurn(turn) {
@@ -377,9 +384,14 @@
     hudToggleBtn.onclick = () => {
       const next = !GM_getValue(K_RUN, false);
       GM_setValue(K_RUN, next);
-      if (next) nextPollAt = Date.now() + 2000;
       syncBtn();
-      setHudStatus(next ? 'Starting runner...' : 'Paused by user');
+      if (next) {
+        nextPollAt = 0;
+        setHudStatus('Connecting to Worker...');
+        tick();
+      } else {
+        setHudStatus('Paused by user');
+      }
     };
 
     cfgBtn.onclick = () => {
