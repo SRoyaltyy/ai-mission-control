@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         AI Mission Control — 5-Agent Workspace Runner
 // @namespace    https://sroyaltyy.github.io/ai-mission-control/
-// @version      1.1.0
+// @version      1.1.1
 // @description  Connects Venice AI, ChatGPT, Kimi, Google Gemini, and Grok web tabs into one shared DAG workspace backed by your Cloudflare Worker.
 // @match        https://venice.ai/*
 // @match        https://chatgpt.com/*
 // @match        https://kimi.com/*
 // @match        https://*.kimi.com/*
+// @match        https://kimi.ai/*
+// @match        https://*.kimi.ai/*
 // @match        https://kimi.moonshot.cn/*
 // @match        https://gemini.google.com/*
 // @match        https://grok.com/*
@@ -39,8 +41,8 @@
       reply: ['[data-message-author-role="assistant"]', 'article[data-testid*="conversation-turn"] .markdown'],
     },
     kimi: {
-      match: (h) => h.includes('kimi.com') || h.includes('kimi.moonshot.cn'),
-      newChatUrl: 'https://www.kimi.com/',
+      match: (h) => h.includes('kimi.com') || h.includes('kimi.ai') || h.includes('kimi.moonshot.cn'),
+      newChatUrl: () => `${location.origin}/`,
       input: ['div[contenteditable="true"][role="textbox"]', 'div.chat-input-editor[contenteditable="true"]', 'textarea'],
       send: ['button[aria-label*="Send" i]', 'button[class*="send" i]', 'div[class*="send-button" i]'],
       stop: ['button[aria-label*="Stop" i]', 'button[class*="stop" i]'],
@@ -235,7 +237,7 @@
     if (turn.fresh_chat && countReplies() > 0 && !sessionStorage.getItem('aimc_fresh_done')) {
       GM_setValue(K_PENDING, JSON.stringify(turn));
       sessionStorage.setItem('aimc_fresh_done', '1');
-      location.href = ADAPTER.newChatUrl;
+      location.href = typeof ADAPTER.newChatUrl === 'function' ? ADAPTER.newChatUrl() : ADAPTER.newChatUrl;
       return;
     }
     sessionStorage.removeItem('aimc_fresh_done');
