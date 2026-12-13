@@ -38,6 +38,22 @@ def main() -> None:
     for feat in ["/api/runner/release", "/api/goal/unlock", "/api/fleet/pacing", "/api/explainer/chat", "buildExplainerPrompt", "rescueMarkdownAsExecution", "buildFallbackGroupDag", "consensus_brief"]:
         assert_true(feat in bundle, f"Worker bundle includes v2.0 feature: {feat}")
 
+    # Verify Priority Lane 0 rate-limit, human-safe cooldowns, idleWait, and mega-prompt RPC limits
+    src_index = (ROOT / "worker" / "src" / "index.js").read_text(encoding="utf-8")
+    for snippet in [
+        "RPC_LEASE_TIMEOUT_MS = 180 * 1000",
+        "RPC_MAX_PROMPT_CHARS = 96000",
+        "finalContent.slice(0, 128000)",
+        "Math.max(15, Math.min(240, Number(body.timeout_sec || 90)))",
+        "function rpcCooldownSeconds(",
+        "(agentId === 'gemini' || agentId === 'grok' || agentId === 'venice') ? 12 : 45",
+    ]:
+        assert_true(snippet in bundle and snippet in src_index, f"Worker includes hardened RPC setting: {snippet}")
+    assert_true("cooldown_seconds: 6" not in bundle and "cooldown_seconds: 6" not in src_index, "Legacy 6s RPC cooldown removed")
+    cap_idx = src_index.find("reason: 'hourly_rate_cap'")
+    lease_idx = src_index.find("nextRpc.status = 'leased'")
+    assert_true(0 <= cap_idx < lease_idx, "Hourly rate limit enforced in Priority Lane 0 BEFORE leasing RPC job")
+
     # Check all 5 agents exist across Worker, Dashboard, and Tampermonkey runner
     for rel in ["worker/src/agents.js", "docs/index.html", "docs/app.js", "runner/ai-workspace-runner.user.js"]:
         txt = (ROOT / rel).read_text(encoding="utf-8")

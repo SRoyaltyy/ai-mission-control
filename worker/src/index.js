@@ -11,9 +11,9 @@ const KV_RPC = 'mission:rpc_queue';
 const HEARTBEAT_KV_THROTTLE_MS = 3.5 * 60 * 1000;
 const PLAN_LEASE_TIMEOUT_MS = 10 * 60 * 1000;
 const EXPLAINER_LEASE_TIMEOUT_MS = 5 * 60 * 1000;
-const RPC_LEASE_TIMEOUT_MS = 90 * 1000;
+const RPC_LEASE_TIMEOUT_MS = 180 * 1000;
 const RPC_MAX_JOBS = 24;
-const RPC_MAX_PROMPT_CHARS = 48000;
+const RPC_MAX_PROMPT_CHARS = 96000;
 
 async function loadRpcQueue(env) {
   const raw = await env.MISSION_KV.get(KV_RPC, 'json');
@@ -131,6 +131,27 @@ function randomBetween(min, max) {
   return Math.floor(lo + Math.random() * (hi - lo));
 }
 
+function rpcCooldownSeconds(agentId, agentState) {
+  const minConfigured = Number(agentState && agentState.min_cooldown_sec);
+  const maxConfigured = Number(agentState && agentState.max_cooldown_sec);
+  if (agentId === 'gemini') {
+    if (Number.isFinite(minConfigured) && minConfigured > 55) {
+      return randomBetween(minConfigured, Math.max(minConfigured, Number.isFinite(maxConfigured) ? maxConfigured : minConfigured));
+    }
+    return randomBetween(55, 95);
+  }
+  if (agentId === 'grok' || agentId === 'venice') {
+    if (Number.isFinite(minConfigured) && minConfigured > 70) {
+      return randomBetween(minConfigured, Math.max(minConfigured, Number.isFinite(maxConfigured) ? maxConfigured : minConfigured));
+    }
+    return randomBetween(35, 70);
+  }
+  return randomBetween(
+    Number.isFinite(minConfigured) && minConfigured > 0 ? minConfigured : 45,
+    Number.isFinite(maxConfigured) && maxConfigured > 0 ? maxConfigured : 95,
+  );
+}
+
 function pruneRecentTurns(timestamps = [], nowMs = Date.now()) {
   const hourAgo = nowMs - 60 * 60 * 1000;
   return timestamps.filter((ts) => {
@@ -227,7 +248,7 @@ export default {
         if (!AGENT_REGISTRY[rawAgent]) return json({ ok: false, error: `Unknown agent: ${rawAgent}` }, 400);
         const prompt = String(body.prompt || '').trim();
         if (!prompt) return json({ ok: false, error: 'prompt cannot be empty.' }, 400);
-        const timeoutSec = Math.max(15, Math.min(180, Number(body.timeout_sec || 60)));
+        const timeoutSec = Math.max(15, Math.min(240, Number(body.timeout_sec || 90)));
         const now = Date.now();
         const nowIso = new Date(now).toISOString();
         const jobId = `rpc-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -786,6 +807,9 @@ export default {
 
         if (!a.enabled) return json({ ok: true, action: 'wait', wait_seconds: 90, reason: 'agent_disabled' });
 
+        const recentTurns = pruneRecentTurns(a.turn_timestamps, now);
+        const atHourlyCap = recentTurns.length >= a.max_turns_per_hour;
+
         // Priority Lane 0: Stateless External RPC Queue (e.g., CantoLog — runs 24/7 isolated from mission/explainer!)
         const rpcJobs = await loadRpcQueue(env);
         let rpcDirty = false;
@@ -804,6 +828,10 @@ export default {
           }
         }
         if (nextRpc) {
+          if (atHourlyCap) {
+            if (rpcDirty) await saveRpcQueue(env, rpcJobs);
+            return json({ ok: true, action: 'wait', wait_seconds: 240, reason: 'hourly_rate_cap' });
+          }
           nextRpc.status = 'leased';
           nextRpc.leased_at = new Date(now).toISOString();
           nextRpc.attempts = (nextRpc.attempts || 0) + 1;
@@ -815,7 +843,7 @@ export default {
             goal_id: 'rpc',
             task_id: `__RPC_${nextRpc.id}`,
             fresh_chat: true,
-            cooldown_seconds: 6,
+            cooldown_seconds: rpcCooldownSeconds(agentId, a),
             prompt: nextRpc.prompt,
           });
         }
@@ -844,13 +872,12 @@ export default {
           }
         }
 
-        const idleWait = (agentId === 'venice' || agentId === 'gemini' || agentId === 'kimi') ? 10 : 45;
+        const idleWait = (agentId === 'gemini' || agentId === 'grok' || agentId === 'venice') ? 12 : 45;
         if (!mission.id || mission.status === 'idle' || mission.status === 'paused' || mission.status === 'completed') {
           return json({ ok: true, action: 'wait', wait_seconds: idleWait, reason: `mission_${mission.status}` });
         }
 
-        const recentTurns = pruneRecentTurns(a.turn_timestamps, now);
-        if (recentTurns.length >= a.max_turns_per_hour) {
+        if (atHourlyCap) {
           return json({ ok: true, action: 'wait', wait_seconds: 240, reason: 'hourly_rate_cap' });
         }
 
@@ -953,6 +980,7 @@ export default {
 
         // Handle Stateless External RPC Submission
         if (turnType === 'rpc') {
+          const rpcCooldown = rpcCooldownSeconds(agentId, a);
           const rpcId = String(body.task_id || '').replace(/^__RPC_/, '');
           const replyText = String(body.raw_response || '').trim();
           const parsedRpc = extractJsonPayload(replyText, body.code_blocks);
@@ -961,22 +989,22 @@ export default {
           const rpcJob = jobs.find((j) => j.id === rpcId);
           if (!rpcJob) {
             await saveAgents(env, agents);
-            return json({ ok: true, turn_type: 'rpc', warning: 'RPC job already expired', cooldown_seconds: 6 });
+            return json({ ok: true, turn_type: 'rpc', warning: 'RPC job already expired', cooldown_seconds: rpcCooldown });
           }
           if (!finalContent || finalContent.length < 2) {
             rpcJob.status = (rpcJob.attempts || 0) >= 2 ? 'failed' : 'pending';
             rpcJob.leased_at = null;
             rpcJob.error = 'Empty RPC reply';
             await Promise.all([saveRpcQueue(env, jobs), saveAgents(env, agents)]);
-            return json({ ok: false, retryable: rpcJob.status === 'pending', error: 'Empty RPC reply.', cooldown_seconds: 6 });
+            return json({ ok: false, retryable: rpcJob.status === 'pending', error: 'Empty RPC reply.', cooldown_seconds: rpcCooldown });
           }
           rpcJob.status = 'done';
-          rpcJob.result = finalContent.slice(0, 64000);
+          rpcJob.result = finalContent.slice(0, 128000);
           rpcJob.completed_at = nowIso;
           rpcJob.error = null;
           a.status_message = 'Completed RPC turn';
           await Promise.all([saveRpcQueue(env, jobs), saveAgents(env, agents)]);
-          return json({ ok: true, turn_type: 'rpc', job_id: rpcId, cooldown_seconds: 6 });
+          return json({ ok: true, turn_type: 'rpc', job_id: rpcId, cooldown_seconds: rpcCooldown });
         }
 
         // Handle 1-on-1 Live Explainer Submission (Plain Markdown — ZERO JSON required!)
