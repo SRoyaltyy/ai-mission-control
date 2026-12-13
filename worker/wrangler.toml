@@ -2,8 +2,13 @@ name = "ai-mission-control"
 main = "src/index.js"
 compatibility_date = "2026-01-01"
 
-# Create a free KV namespace in Cloudflare Dashboard (Storage & Databases -> KV)
-# and bind it as MISSION_KV.
+# Primary strongly-consistent Cloudflare D1 storage (100k writes/day free).
+[[d1_databases]]
+binding = "MISSION_DB"
+database_name = "ai-mission-control-state"
+database_id = "3ba2c84d-1a4e-4199-b7c5-5521aa7a4521"
+
+# Optional fallback KV namespace (Storage & Databases -> KV) bound as MISSION_KV.
 [[kv_namespaces]]
 binding = "MISSION_KV"
 id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

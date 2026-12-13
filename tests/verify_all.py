@@ -47,6 +47,9 @@ def main() -> None:
         "Math.max(15, Math.min(420, Number(body.timeout_sec || 120)))",
         "function isRpcJobTimedOut(",
         "function rpcCooldownSeconds(",
+        "function wrapStorage(",
+        "MISSION_DB",
+        "kv_store",
         "(agentId === 'gemini' || agentId === 'grok' || agentId === 'venice') ? 12 : 45",
     ]:
         assert_true(snippet in bundle and snippet in src_index, f"Worker includes hardened RPC setting: {snippet}")

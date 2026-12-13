@@ -205,8 +205,29 @@ function activateFallbackGroupDag(mission, agents, reason) {
   return true;
 }
 
+function wrapStorage(env) {
+  if (!env || !env.MISSION_DB) return env;
+  const origKv = env.MISSION_KV;
+  const d1kv = {
+    async get(key, type) {
+      const row = await env.MISSION_DB.prepare('SELECT v FROM kv_store WHERE k = ?').bind(key).first();
+      if (row && typeof row.v === 'string') return type === 'json' ? JSON.parse(row.v) : row.v;
+      if (origKv) {
+        try { return await origKv.get(key, type); } catch (_) {}
+      }
+      return null;
+    },
+    async put(key, val) {
+      const str = typeof val === 'string' ? val : JSON.stringify(val);
+      await env.MISSION_DB.prepare('INSERT INTO kv_store (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').bind(key, str).run();
+    },
+  };
+  return { ...env, MISSION_KV: d1kv };
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, rawEnv) {
+    const env = wrapStorage(rawEnv);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
 
     const url = new URL(request.url);
