@@ -7,9 +7,28 @@ import { pushToSheets, buildTaskSheetPayload, buildGoalSheetPayload, buildResync
 const KV_CURRENT = 'mission:current';
 const KV_AGENTS = 'mission:agents';
 const KV_HISTORY = 'mission:history';
+const KV_RPC = 'mission:rpc_queue';
 const HEARTBEAT_KV_THROTTLE_MS = 3.5 * 60 * 1000;
 const PLAN_LEASE_TIMEOUT_MS = 10 * 60 * 1000;
 const EXPLAINER_LEASE_TIMEOUT_MS = 5 * 60 * 1000;
+const RPC_LEASE_TIMEOUT_MS = 90 * 1000;
+const RPC_MAX_JOBS = 24;
+const RPC_MAX_PROMPT_CHARS = 48000;
+
+async function loadRpcQueue(env) {
+  const raw = await env.MISSION_KV.get(KV_RPC, 'json');
+  return Array.isArray(raw) ? raw : [];
+}
+
+async function saveRpcQueue(env, jobs) {
+  const now = Date.now();
+  const pruned = (jobs || []).filter((j) => {
+    const created = j && j.created_at ? Date.parse(j.created_at) : 0;
+    return !created || (now - created) < 20 * 60 * 1000;
+  }).slice(-RPC_MAX_JOBS);
+  await env.MISSION_KV.put(KV_RPC, JSON.stringify(pruned));
+  return pruned;
+}
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -179,13 +198,82 @@ export default {
           is_online: isAgentOnline(agents[id], now),
           turns_last_hour: pruneRecentTurns(agents[id].turn_timestamps, now).length,
         }));
+        const agentsMap = {};
+        for (const item of fleet) {
+          agentsMap[item.id] = {
+            name: item.id,
+            online: item.is_online && item.enabled !== false,
+            status: item.is_online ? 'online' : (item.status || 'offline'),
+            hourly_count: item.turns_last_hour,
+            hourly_limit: item.max_turns_per_hour || 0,
+            enabled: item.enabled !== false,
+          };
+        }
         return json({
           ok: true,
           worker_version: WORKER_VERSION,
           pacing_presets: PACING_PRESETS,
           mission,
           fleet,
+          agents: agentsMap,
           sheets_configured: Boolean(env.SHEETS_WEBHOOK_URL),
+        });
+      }
+
+      // POST /api/rpc/submit — Stateless priority-lane prompt RPC (isolated from active mission & explainer)
+      if (request.method === 'POST' && path === '/api/rpc/submit') {
+        const body = await request.json();
+        const rawAgent = String(body.agent || 'gemini').toLowerCase().replace(/^@/, '');
+        if (!AGENT_REGISTRY[rawAgent]) return json({ ok: false, error: `Unknown agent: ${rawAgent}` }, 400);
+        const prompt = String(body.prompt || '').trim();
+        if (!prompt) return json({ ok: false, error: 'prompt cannot be empty.' }, 400);
+        const timeoutSec = Math.max(15, Math.min(180, Number(body.timeout_sec || 60)));
+        const now = Date.now();
+        const nowIso = new Date(now).toISOString();
+        const jobId = `rpc-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+        const jobs = await loadRpcQueue(env);
+        const job = {
+          id: jobId,
+          agent: rawAgent,
+          prompt: prompt.slice(0, RPC_MAX_PROMPT_CHARS),
+          status: 'pending',
+          created_at: nowIso,
+          expires_at: new Date(now + timeoutSec * 1000).toISOString(),
+          leased_at: null,
+          completed_at: null,
+          attempts: 0,
+          result: null,
+          error: null,
+        };
+        jobs.push(job);
+        await saveRpcQueue(env, jobs);
+        return json({ ok: true, job_id: jobId, id: jobId, agent: rawAgent, status: 'pending' }, 202);
+      }
+
+      // GET /api/rpc/job/:id — Poll stateless RPC result
+      const rpcMatch = path.match(/^\/api\/rpc\/job\/([^/]+)$/);
+      if (request.method === 'GET' && rpcMatch) {
+        const jobId = decodeURIComponent(rpcMatch[1]);
+        const jobs = await loadRpcQueue(env);
+        const job = jobs.find((j) => j.id === jobId);
+        if (!job) return json({ ok: false, error: `RPC job ${jobId} not found.` }, 404);
+        const now = Date.now();
+        if ((job.status === 'pending' || job.status === 'leased') && job.expires_at && now > Date.parse(job.expires_at)) {
+          job.status = 'timeout';
+          job.error = 'RPC job expired before agent reply.';
+          await saveRpcQueue(env, jobs);
+        }
+        return json({
+          ok: true,
+          job_id: job.id,
+          id: job.id,
+          agent: job.agent,
+          status: job.status,
+          content: job.result,
+          result: job.result,
+          error: job.error,
+          created_at: job.created_at,
+          completed_at: job.completed_at,
         });
       }
 
@@ -642,7 +730,18 @@ export default {
         a.last_kv_heartbeat_at = a.last_seen_at;
 
         let released = false;
-        if (body.turn_type === 'explainer' || String(body.task_id || '').startsWith('__EXPLAIN_')) {
+        if (body.turn_type === 'rpc' || String(body.task_id || '').startsWith('__RPC_')) {
+          const rpcId = String(body.task_id || '').replace(/^__RPC_/, '');
+          const jobs = await loadRpcQueue(env);
+          const rpcJob = jobs.find((j) => j.id === rpcId);
+          if (rpcJob && rpcJob.status === 'leased') {
+            rpcJob.status = (rpcJob.attempts || 0) >= 2 ? 'failed' : 'pending';
+            rpcJob.leased_at = null;
+            rpcJob.error = errMsg;
+            await saveRpcQueue(env, jobs);
+            released = true;
+          }
+        } else if (body.turn_type === 'explainer' || String(body.task_id || '').startsWith('__EXPLAIN_')) {
           if (mission.explainer_chat && mission.explainer_chat.pending) {
             mission.explainer_chat.pending.status = 'pending';
             mission.explainer_chat.pending.leased_at = null;
@@ -687,6 +786,41 @@ export default {
 
         if (!a.enabled) return json({ ok: true, action: 'wait', wait_seconds: 90, reason: 'agent_disabled' });
 
+        // Priority Lane 0: Stateless External RPC Queue (e.g., CantoLog — runs 24/7 isolated from mission/explainer!)
+        const rpcJobs = await loadRpcQueue(env);
+        let rpcDirty = false;
+        let nextRpc = null;
+        for (const j of rpcJobs) {
+          if ((j.status === 'pending' || j.status === 'leased') && j.expires_at && now > Date.parse(j.expires_at)) {
+            j.status = 'timeout';
+            j.error = 'RPC job expired before lease.';
+            rpcDirty = true;
+            continue;
+          }
+          if (j.agent !== agentId) continue;
+          const leaseExpired = !j.leased_at || (now - Date.parse(j.leased_at)) > RPC_LEASE_TIMEOUT_MS;
+          if (!nextRpc && (j.status === 'pending' || (j.status === 'leased' && leaseExpired))) {
+            nextRpc = j;
+          }
+        }
+        if (nextRpc) {
+          nextRpc.status = 'leased';
+          nextRpc.leased_at = new Date(now).toISOString();
+          nextRpc.attempts = (nextRpc.attempts || 0) + 1;
+          await saveRpcQueue(env, rpcJobs);
+          return json({
+            ok: true,
+            action: 'prompt',
+            turn_type: 'rpc',
+            goal_id: 'rpc',
+            task_id: `__RPC_${nextRpc.id}`,
+            fresh_chat: true,
+            cooldown_seconds: 6,
+            prompt: nextRpc.prompt,
+          });
+        }
+        if (rpcDirty) await saveRpcQueue(env, rpcJobs);
+
         // Priority Lane: 1-on-1 Live Explainer Chat (runs 24/7 even when mission is completed/paused/idle!)
         const pendingExplain = mission.explainer_chat && mission.explainer_chat.pending;
         if (pendingExplain && (pendingExplain.agent || 'venice') === agentId) {
@@ -710,7 +844,7 @@ export default {
           }
         }
 
-        const idleWait = agentId === 'venice' ? 15 : 45;
+        const idleWait = (agentId === 'venice' || agentId === 'gemini' || agentId === 'kimi') ? 10 : 45;
         if (!mission.id || mission.status === 'idle' || mission.status === 'paused' || mission.status === 'completed') {
           return json({ ok: true, action: 'wait', wait_seconds: idleWait, reason: `mission_${mission.status}` });
         }
@@ -815,7 +949,35 @@ export default {
         a.turns_completed = (a.turns_completed || 0) + 1;
         a.turn_timestamps = [...pruneRecentTurns(a.turn_timestamps), nowIso];
 
-        const turnType = body.turn_type || (body.task_id === '__PLAN__' ? 'plan' : (String(body.task_id || '').startsWith('__EXPLAIN_') ? 'explainer' : 'execute'));
+        const turnType = body.turn_type || (body.task_id === '__PLAN__' ? 'plan' : (String(body.task_id || '').startsWith('__RPC_') ? 'rpc' : (String(body.task_id || '').startsWith('__EXPLAIN_') ? 'explainer' : 'execute')));
+
+        // Handle Stateless External RPC Submission
+        if (turnType === 'rpc') {
+          const rpcId = String(body.task_id || '').replace(/^__RPC_/, '');
+          const replyText = String(body.raw_response || '').trim();
+          const parsedRpc = extractJsonPayload(replyText, body.code_blocks);
+          const finalContent = parsedRpc.ok ? JSON.stringify(parsedRpc.data) : replyText;
+          const jobs = await loadRpcQueue(env);
+          const rpcJob = jobs.find((j) => j.id === rpcId);
+          if (!rpcJob) {
+            await saveAgents(env, agents);
+            return json({ ok: true, turn_type: 'rpc', warning: 'RPC job already expired', cooldown_seconds: 6 });
+          }
+          if (!finalContent || finalContent.length < 2) {
+            rpcJob.status = (rpcJob.attempts || 0) >= 2 ? 'failed' : 'pending';
+            rpcJob.leased_at = null;
+            rpcJob.error = 'Empty RPC reply';
+            await Promise.all([saveRpcQueue(env, jobs), saveAgents(env, agents)]);
+            return json({ ok: false, retryable: rpcJob.status === 'pending', error: 'Empty RPC reply.', cooldown_seconds: 6 });
+          }
+          rpcJob.status = 'done';
+          rpcJob.result = finalContent.slice(0, 64000);
+          rpcJob.completed_at = nowIso;
+          rpcJob.error = null;
+          a.status_message = 'Completed RPC turn';
+          await Promise.all([saveRpcQueue(env, jobs), saveAgents(env, agents)]);
+          return json({ ok: true, turn_type: 'rpc', job_id: rpcId, cooldown_seconds: 6 });
+        }
 
         // Handle 1-on-1 Live Explainer Submission (Plain Markdown — ZERO JSON required!)
         if (turnType === 'explainer') {
