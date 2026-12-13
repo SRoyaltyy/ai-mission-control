@@ -41,10 +41,11 @@ def main() -> None:
     # Verify Priority Lane 0 rate-limit, human-safe cooldowns, idleWait, and mega-prompt RPC limits
     src_index = (ROOT / "worker" / "src" / "index.js").read_text(encoding="utf-8")
     for snippet in [
-        "RPC_LEASE_TIMEOUT_MS = 180 * 1000",
+        "RPC_LEASE_TIMEOUT_MS = 360 * 1000",
         "RPC_MAX_PROMPT_CHARS = 96000",
         "finalContent.slice(0, 128000)",
-        "Math.max(15, Math.min(240, Number(body.timeout_sec || 90)))",
+        "Math.max(15, Math.min(420, Number(body.timeout_sec || 120)))",
+        "function isRpcJobTimedOut(",
         "function rpcCooldownSeconds(",
         "(agentId === 'gemini' || agentId === 'grok' || agentId === 'venice') ? 12 : 45",
     ]:

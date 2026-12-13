@@ -1071,9 +1071,20 @@ const KV_RPC = 'mission:rpc_queue';
 const HEARTBEAT_KV_THROTTLE_MS = 3.5 * 60 * 1000;
 const PLAN_LEASE_TIMEOUT_MS = 10 * 60 * 1000;
 const EXPLAINER_LEASE_TIMEOUT_MS = 5 * 60 * 1000;
-const RPC_LEASE_TIMEOUT_MS = 180 * 1000;
+const RPC_LEASE_TIMEOUT_MS = 360 * 1000;
 const RPC_MAX_JOBS = 24;
 const RPC_MAX_PROMPT_CHARS = 96000;
+
+function isRpcJobTimedOut(job, nowMs = Date.now()) {
+  if (!job) return false;
+  if (job.status === 'pending') {
+    return Boolean(job.expires_at && nowMs > Date.parse(job.expires_at));
+  }
+  if (job.status === 'leased') {
+    return Boolean(job.leased_at && (nowMs - Date.parse(job.leased_at)) > RPC_LEASE_TIMEOUT_MS);
+  }
+  return false;
+}
 
 async function loadRpcQueue(env) {
   const raw = await env.MISSION_KV.get(KV_RPC, 'json');
@@ -1308,7 +1319,7 @@ export default {
         if (!AGENT_REGISTRY[rawAgent]) return json({ ok: false, error: `Unknown agent: ${rawAgent}` }, 400);
         const prompt = String(body.prompt || '').trim();
         if (!prompt) return json({ ok: false, error: 'prompt cannot be empty.' }, 400);
-        const timeoutSec = Math.max(15, Math.min(240, Number(body.timeout_sec || 90)));
+        const timeoutSec = Math.max(15, Math.min(420, Number(body.timeout_sec || 120)));
         const now = Date.now();
         const nowIso = new Date(now).toISOString();
         const jobId = `rpc-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1339,9 +1350,9 @@ export default {
         const job = jobs.find((j) => j.id === jobId);
         if (!job) return json({ ok: false, error: `RPC job ${jobId} not found.` }, 404);
         const now = Date.now();
-        if ((job.status === 'pending' || job.status === 'leased') && job.expires_at && now > Date.parse(job.expires_at)) {
+        if (isRpcJobTimedOut(job, now)) {
           job.status = 'timeout';
-          job.error = 'RPC job expired before agent reply.';
+          job.error = job.leased_at ? 'RPC lease timed out before agent reply.' : 'RPC job expired before agent reply.';
           await saveRpcQueue(env, jobs);
         }
         return json({
@@ -1354,6 +1365,7 @@ export default {
           result: job.result,
           error: job.error,
           created_at: job.created_at,
+          leased_at: job.leased_at || null,
           completed_at: job.completed_at,
         });
       }
@@ -1875,9 +1887,9 @@ export default {
         let rpcDirty = false;
         let nextRpc = null;
         for (const j of rpcJobs) {
-          if ((j.status === 'pending' || j.status === 'leased') && j.expires_at && now > Date.parse(j.expires_at)) {
+          if (isRpcJobTimedOut(j, now)) {
             j.status = 'timeout';
-            j.error = 'RPC job expired before lease.';
+            j.error = j.leased_at ? 'RPC lease timed out before agent reply.' : 'RPC job expired before lease.';
             rpcDirty = true;
             continue;
           }
