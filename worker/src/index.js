@@ -253,10 +253,11 @@ export default {
         }));
         const agentsMap = {};
         for (const item of fleet) {
+          const rawStatus = String(item.status || '').toLowerCase();
           agentsMap[item.id] = {
             name: item.id,
             online: item.is_online && item.enabled !== false,
-            status: item.is_online ? 'online' : (item.status || 'offline'),
+            status: item.is_online ? 'online' : (['dom_error', 'needs_login', 'rate_limited'].includes(rawStatus) ? rawStatus : 'offline'),
             hourly_count: item.turns_last_hour,
             hourly_limit: item.max_turns_per_hour || 0,
             enabled: item.enabled !== false,
