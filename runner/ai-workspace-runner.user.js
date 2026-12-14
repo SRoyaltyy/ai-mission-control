@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Mission Control — 5-Agent Workspace Runner
 // @namespace    https://sroyaltyy.github.io/ai-mission-control/
-// @version      2.0.3
+// @version      2.0.4
 // @updateURL    https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @downloadURL  https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @description  Connects Venice AI, ChatGPT, Kimi, Google Gemini, and Grok web tabs into one live WhatsApp-style collaborative workspace backed by your Cloudflare Worker.
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const RUNNER_VERSION = '2.0.3';
+  const RUNNER_VERSION = '2.0.4';
   const PAGE_BOOT_AT = Date.now();
 
   const ADAPTERS = {
@@ -291,23 +291,47 @@
   }
 
   function detectBlockOrAuth() {
-    const bodyText = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 4000).toLowerCase();
-    if (/verify you are human|just a moment|cloudflare turnstile|captcha/.test(bodyText)) {
-      return { status: 'needs_login', message: 'Human verification/challenge shown — sign in manually' };
+    const bootAgeMs = Date.now() - PAGE_BOOT_AT;
+    const hasInput = Boolean(queryFirst('input'));
+    const title = String(document.title || '').toLowerCase();
+
+    // 1. Real CAPTCHA / Cloudflare Turnstile DOM elements (never match chat transcript text!)
+    const challengeEl = document.querySelector(
+      'iframe[src*="challenges.cloudflare.com"], iframe[src*="hcaptcha.com"], iframe[src*="recaptcha"], #cf-challenge-running, .cf-turnstile, #challenge-running, #challenge-stage'
+    );
+    if (challengeEl && isVisible(challengeEl)) {
+      if (bootAgeMs > 10000) {
+        return { status: 'needs_login', message: 'Human verification/challenge shown — sign in manually' };
+      }
+      return null;
     }
-    if (/too many requests|rate limit|message limit reached|limit exceeded|try again later|you've reached your limit/.test(bodyText)) {
-      return { status: 'rate_limited', message: 'Rate limit notice detected — backing off' };
-    }
-    if (/wechat qr login|sign in with sso|scan qr code to log in|log in to continue|sign in to continue/.test(bodyText)) {
-      return { status: 'needs_login', message: 'Login modal popped up — please sign in' };
-    }
-    // Wait at least 15s after initial page boot before flagging missing input as needs_login (prevents SPA hydration false alarms!)
-    if (Date.now() - PAGE_BOOT_AT > 15000) {
-      const hasInput = Boolean(queryFirst('input'));
-      if (!hasInput && /sign in|log in|create account|continue with google/.test(bodyText)) {
+
+    // 2. Full-page interstitial checks ONLY when the chat input box is absent (prevents false positives from chat transcripts saying "just a moment" or "captcha"!)
+    const bodyText = !hasInput
+      ? (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 3000).toLowerCase()
+      : '';
+
+    if (!hasInput && bootAgeMs > 10000) {
+      if (/^just a moment/.test(title) || /verify you are human|performing security verification|checking if the site connection is secure|cloudflare turnstile/.test(bodyText)) {
+        return { status: 'needs_login', message: 'Human verification/challenge shown — sign in manually' };
+      }
+      if (/sign in|log in|create account|continue with google|wechat qr login|scan qr code to log in/.test(bodyText)) {
         return { status: 'needs_login', message: 'Sign-in screen detected — please log in' };
       }
     }
+
+    // 3. Login modals & rate-limit banners: scan ONLY dialogs/alerts/toasts (never chat message bodies!)
+    const overlayEls = [...document.querySelectorAll('[role="dialog"], [role="alert"], [class*="modal" i], [class*="toast" i], [class*="banner" i]')].filter(isVisible);
+    const overlayText = overlayEls.map((el) => (el.innerText || '').slice(0, 600)).join(' ').toLowerCase();
+
+    if (/wechat qr login|sign in with sso|scan qr code to log in|log in to continue|sign in to continue/.test(overlayText)) {
+      return { status: 'needs_login', message: 'Login modal popped up — please sign in' };
+    }
+    if (/too many requests|rate limit|message limit reached|limit exceeded|you've reached your limit/.test(overlayText) ||
+        (!hasInput && /too many requests|rate limit|message limit reached|limit exceeded|you've reached your limit/.test(bodyText))) {
+      return { status: 'rate_limited', message: 'Rate limit notice detected — backing off' };
+    }
+
     return null;
   }
 
