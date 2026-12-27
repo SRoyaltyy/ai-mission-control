@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Mission Control — 5-Agent Workspace Runner
 // @namespace    https://sroyaltyy.github.io/ai-mission-control/
-// @version      2.1.0
+// @version      2.1.1
 // @updateURL    https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @downloadURL  https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @description  Connects Venice AI, ChatGPT, Kimi, Google Gemini, and Grok web tabs into one live WhatsApp-style collaborative workspace backed by your Cloudflare Worker.
@@ -31,7 +31,7 @@
   if (window.top !== window.self) return;
   if (location.hostname.toLowerCase().includes('gemini.google.com') && location.pathname.startsWith('/_/')) return;
 
-  const RUNNER_VERSION = '2.1.0';
+  const RUNNER_VERSION = '2.1.1';
   const PAGE_BOOT_AT = Date.now();
 
   const ADAPTERS = {
@@ -321,6 +321,7 @@
   function isThinkingStub(text, minLen = 40) {
     const s = String(text || '').trim();
     if (!s) return true;
+    if (s.length >= 8 && hasBalancedJsonObject(s)) return false;
     if (s.length < minLen) return true;
     if (/^(thinking|reasoning|searching|generating|loading|analyzing|thought for \d|let me think)/i.test(s) && s.length < 220 && !s.includes('{')) {
       return true;
@@ -536,9 +537,9 @@
       }
 
       const minLen = isExplainer ? 20 : 40;
-      const isNewReply = Boolean(curText) && curText !== prevText && !isThinkingStub(curText, minLen)
-        && (curCount > prevCount || curText.length >= (isExplainer ? 25 : 60));
       const hasJson = !isExplainer && (curBlocks.length > 0 || hasBalancedJsonObject(curText));
+      const isNewReply = Boolean(curText) && curText !== prevText && !isThinkingStub(curText, minLen)
+        && (curCount > prevCount || hasJson || curText.length >= (isExplainer ? 25 : 60));
 
       if (isNewReply) {
         if (curText === lastText) {
