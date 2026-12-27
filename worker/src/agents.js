@@ -1,6 +1,6 @@
 // 5-Agent Workspace Fleet Registry (zero-dependency ES module)
 
-export const WORKER_VERSION = '2.0.0';
+export const WORKER_VERSION = '2.1.0';
 
 export const AGENT_REGISTRY = {
   chatgpt: {
@@ -41,15 +41,15 @@ export const AGENT_REGISTRY = {
   },
   gemini: {
     id: 'gemini',
-    name: 'Google AI Pro (Gemini)',
+    name: 'Google AI Ultra (Gemini)',
     color: '#f59e0b',
     url: 'https://gemini.google.com/app',
     role: 'Broad Researcher & Cross-Checker',
     strengths: 'Broad web research, cross-verification, ecosystem comparisons, Google Sheets formatting',
     default_enabled: true,
-    default_min_cooldown_sec: 50,
-    default_max_cooldown_sec: 105,
-    default_max_turns_per_hour: 20,
+    default_min_cooldown_sec: 15,
+    default_max_cooldown_sec: 30,
+    default_max_turns_per_hour: 90,
   },
   grok: {
     id: 'grok',
@@ -90,6 +90,7 @@ export function createDefaultAgentsState() {
       last_kv_heartbeat_at: null,
       turns_completed: 0,
       turn_timestamps: [],
+      sessions: {},
       min_cooldown_sec: meta.default_min_cooldown_sec,
       max_cooldown_sec: meta.default_max_cooldown_sec,
       max_turns_per_hour: meta.default_max_turns_per_hour,

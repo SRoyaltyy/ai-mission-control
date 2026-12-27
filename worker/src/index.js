@@ -12,8 +12,38 @@ const HEARTBEAT_KV_THROTTLE_MS = 3.5 * 60 * 1000;
 const PLAN_LEASE_TIMEOUT_MS = 10 * 60 * 1000;
 const EXPLAINER_LEASE_TIMEOUT_MS = 5 * 60 * 1000;
 const RPC_LEASE_TIMEOUT_MS = 360 * 1000;
-const RPC_MAX_JOBS = 24;
+const RPC_MAX_JOBS = 48;
 const RPC_MAX_PROMPT_CHARS = 96000;
+const FALLBACK_AI_MODELS = new Set([
+  '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/nvidia/nemotron-3-120b-a12b',
+  '@cf/openai/gpt-oss-120b',
+  '@cf/qwen/qwen3-30b-a3b-fp8',
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+]);
+
+function extractWorkersAiText(res) {
+  if (!res) return '';
+  if (typeof res === 'string') return res;
+  if (typeof res.response === 'string') return res.response;
+  if (Array.isArray(res.choices) && res.choices[0]) {
+    const msg = res.choices[0].message || {};
+    if (typeof msg.content === 'string') return msg.content;
+    if (typeof res.choices[0].text === 'string') return res.choices[0].text;
+  }
+  if (Array.isArray(res.output)) {
+    const parts = [];
+    for (const item of res.output) {
+      if (item && item.type === 'message' && Array.isArray(item.content)) {
+        for (const c of item.content) {
+          if (c && typeof c.text === 'string') parts.push(c.text);
+        }
+      }
+    }
+    if (parts.length) return parts.join('\n');
+  }
+  return JSON.stringify(res);
+}
 
 function isRpcJobTimedOut(job, nowMs = Date.now()) {
   if (!job) return false;
@@ -21,7 +51,8 @@ function isRpcJobTimedOut(job, nowMs = Date.now()) {
     return Boolean(job.expires_at && nowMs > Date.parse(job.expires_at));
   }
   if (job.status === 'leased') {
-    return Boolean(job.leased_at && (nowMs - Date.parse(job.leased_at)) > RPC_LEASE_TIMEOUT_MS);
+    const leaseMs = Math.max(RPC_LEASE_TIMEOUT_MS, Number(job.timeout_sec || 120) * 1000 + 60 * 1000);
+    return Boolean(job.leased_at && (nowMs - Date.parse(job.leased_at)) > leaseMs);
   }
   return false;
 }
@@ -142,7 +173,11 @@ function randomBetween(min, max) {
   return Math.floor(lo + Math.random() * (hi - lo));
 }
 
-function rpcCooldownSeconds(agentId, agentState) {
+function rpcCooldownSeconds(agentId, agentState, overrideSec = null) {
+  const ovr = Number(overrideSec);
+  if (Number.isFinite(ovr) && ovr >= 8) {
+    return Math.min(180, Math.max(8, Math.round(ovr)));
+  }
   const minConfigured = Number(agentState && agentState.min_cooldown_sec);
   const maxConfigured = Number(agentState && agentState.max_cooldown_sec);
   if (agentId === 'gemini') {
@@ -274,14 +309,47 @@ export default {
         });
       }
 
-      // POST /api/rpc/submit — Stateless priority-lane prompt RPC (isolated from active mission & explainer)
+      // POST /api/ai/fallback — Automatic $0 Cloudflare Workers AI fallback when AIMC browser tab is down/timed out
+      if (request.method === 'POST' && path === '/api/ai/fallback') {
+        if (!env.AI) return json({ ok: false, error: 'Workers AI binding (AI) is not attached.' }, 503);
+        const body = await request.json();
+        const model = String(body.model || '@cf/google/gemma-4-26b-a4b-it').trim();
+        if (!FALLBACK_AI_MODELS.has(model)) {
+          return json({ ok: false, error: `Model not in allowlist: ${model}`, allowed: [...FALLBACK_AI_MODELS] }, 400);
+        }
+        const messages = Array.isArray(body.messages) && body.messages.length
+          ? body.messages
+          : [{ role: 'user', content: String(body.prompt || '').trim() }];
+        if (!messages[0] || !String(messages[0].content || '').trim()) {
+          return json({ ok: false, error: 'prompt or messages cannot be empty.' }, 400);
+        }
+        const maxTokens = Math.max(128, Math.min(4096, Number(body.max_tokens || 2048)));
+        const temperature = Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.1;
+        let rawRes;
+        if (model === '@cf/openai/gpt-oss-120b') {
+          const joined = messages.map((m) => `${String(m.role || 'user').toUpperCase()}:\n${String(m.content || '')}`).join('\n\n');
+          rawRes = await env.AI.run(model, { input: joined, reasoning: { effort: 'medium' } });
+        } else {
+          rawRes = await env.AI.run(model, { messages, max_tokens: maxTokens, temperature });
+        }
+        const content = extractWorkersAiText(rawRes).trim();
+        return json({ ok: true, provider: 'cloudflare_workers_ai', model, content, usage: rawRes && rawRes.usage ? rawRes.usage : null });
+      }
+
+      // POST /api/rpc/submit — Priority-lane prompt RPC (supports both stateless fresh_chat=true for CantoLog & sticky single-chat sessions for Fullscan!)
       if (request.method === 'POST' && path === '/api/rpc/submit') {
         const body = await request.json();
         const rawAgent = String(body.agent || 'gemini').toLowerCase().replace(/^@/, '');
         if (!AGENT_REGISTRY[rawAgent]) return json({ ok: false, error: `Unknown agent: ${rawAgent}` }, 400);
         const prompt = String(body.prompt || '').trim();
         if (!prompt) return json({ ok: false, error: 'prompt cannot be empty.' }, 400);
-        const timeoutSec = Math.max(15, Math.min(420, Number(body.timeout_sec || 120)));
+        const timeoutSec = Math.max(15, Math.min(480, Number(body.timeout_sec || 120)));
+        const freshChat = body.fresh_chat === undefined ? true : Boolean(body.fresh_chat);
+        const session = body.session ? String(body.session).trim().replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 48) : null;
+        const sessionUrl = body.session_url ? String(body.session_url).trim().slice(0, 300) : null;
+        const cooldownOverride = Number.isFinite(Number(body.cooldown_sec))
+          ? Math.max(8, Math.min(180, Math.round(Number(body.cooldown_sec))))
+          : null;
         const now = Date.now();
         const nowIso = new Date(now).toISOString();
         const jobId = `rpc-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -290,6 +358,12 @@ export default {
           id: jobId,
           agent: rawAgent,
           prompt: prompt.slice(0, RPC_MAX_PROMPT_CHARS),
+          timeout_sec: timeoutSec,
+          fresh_chat: freshChat,
+          session,
+          session_url: sessionUrl,
+          cooldown_sec: cooldownOverride,
+          chat_url: null,
           status: 'pending',
           created_at: nowIso,
           expires_at: new Date(now + timeoutSec * 1000).toISOString(),
@@ -301,10 +375,10 @@ export default {
         };
         jobs.push(job);
         await saveRpcQueue(env, jobs);
-        return json({ ok: true, job_id: jobId, id: jobId, agent: rawAgent, status: 'pending' }, 202);
+        return json({ ok: true, job_id: jobId, id: jobId, agent: rawAgent, session, fresh_chat: freshChat, status: 'pending' }, 202);
       }
 
-      // GET /api/rpc/job/:id — Poll stateless RPC result
+      // GET /api/rpc/job/:id — Poll stateless or sticky-session RPC result
       const rpcMatch = path.match(/^\/api\/rpc\/job\/([^/]+)$/);
       if (request.method === 'GET' && rpcMatch) {
         const jobId = decodeURIComponent(rpcMatch[1]);
@@ -322,6 +396,9 @@ export default {
           job_id: job.id,
           id: job.id,
           agent: job.agent,
+          session: job.session || null,
+          fresh_chat: job.fresh_chat !== false,
+          chat_url: job.chat_url || null,
           status: job.status,
           content: job.result,
           result: job.result,
@@ -519,9 +596,9 @@ export default {
         const { agents } = await loadState(env);
         const a = agents[agentId];
         if (typeof body.enabled === 'boolean') a.enabled = body.enabled;
-        if (Number.isFinite(Number(body.min_cooldown_sec))) a.min_cooldown_sec = Math.max(15, Number(body.min_cooldown_sec));
+        if (Number.isFinite(Number(body.min_cooldown_sec))) a.min_cooldown_sec = Math.max(8, Number(body.min_cooldown_sec));
         if (Number.isFinite(Number(body.max_cooldown_sec))) a.max_cooldown_sec = Math.max(a.min_cooldown_sec, Number(body.max_cooldown_sec));
-        if (Number.isFinite(Number(body.max_turns_per_hour))) a.max_turns_per_hour = Math.max(1, Math.min(40, Number(body.max_turns_per_hour)));
+        if (Number.isFinite(Number(body.max_turns_per_hour))) a.max_turns_per_hour = Math.max(1, Math.min(120, Number(body.max_turns_per_hour)));
         await saveAgents(env, agents);
         return json({ ok: true, agent: a });
       }
@@ -719,7 +796,10 @@ export default {
         const nextVer = body.runner_version ? String(body.runner_version).slice(0, 24) : a.runner_version;
         const now = Date.now();
         const lastKv = a.last_kv_heartbeat_at ? Date.parse(a.last_kv_heartbeat_at) : 0;
+        // Refresh confirmed when an input becomes usable again. Keep normal idle write pacing.
+        const inputRecovered = nextStatus === 'online' && body.dom_ok === true && a.dom_ok === false;
         const statusChanged = a.status !== nextStatus
+          || inputRecovered
           || a.runner_version !== nextVer
           || (nextStatus !== 'online' && a.status_message !== nextMsg);
         const isUnhealthy = ['dom_error', 'needs_login', 'rate_limited', 'offline'].includes(nextStatus);
@@ -870,14 +950,19 @@ export default {
           nextRpc.leased_at = new Date(now).toISOString();
           nextRpc.attempts = (nextRpc.attempts || 0) + 1;
           await saveRpcQueue(env, rpcJobs);
+          const knownSessionUrl = nextRpc.session_url
+            || (nextRpc.session && a.sessions && a.sessions[nextRpc.session] ? a.sessions[nextRpc.session].url : null);
           return json({
             ok: true,
             action: 'prompt',
             turn_type: 'rpc',
             goal_id: 'rpc',
             task_id: `__RPC_${nextRpc.id}`,
-            fresh_chat: true,
-            cooldown_seconds: rpcCooldownSeconds(agentId, a),
+            fresh_chat: nextRpc.fresh_chat !== false,
+            session: nextRpc.session || null,
+            session_url: knownSessionUrl || null,
+            timeout_sec: Number(nextRpc.timeout_sec || 180),
+            cooldown_seconds: rpcCooldownSeconds(agentId, a, nextRpc.cooldown_sec),
             prompt: nextRpc.prompt,
           });
         }
@@ -1012,15 +1097,16 @@ export default {
 
         const turnType = body.turn_type || (body.task_id === '__PLAN__' ? 'plan' : (String(body.task_id || '').startsWith('__RPC_') ? 'rpc' : (String(body.task_id || '').startsWith('__EXPLAIN_') ? 'explainer' : 'execute')));
 
-        // Handle Stateless External RPC Submission
+        // Handle External RPC Submission (stateless OR sticky single-chat session)
         if (turnType === 'rpc') {
-          const rpcCooldown = rpcCooldownSeconds(agentId, a);
           const rpcId = String(body.task_id || '').replace(/^__RPC_/, '');
           const replyText = String(body.raw_response || '').trim();
           const parsedRpc = extractJsonPayload(replyText, body.code_blocks);
           const finalContent = parsedRpc.ok ? JSON.stringify(parsedRpc.data) : replyText;
           const jobs = await loadRpcQueue(env);
           const rpcJob = jobs.find((j) => j.id === rpcId);
+          const rpcCooldown = rpcCooldownSeconds(agentId, a, rpcJob ? rpcJob.cooldown_sec : null);
+          const chatUrl = body.chat_url ? String(body.chat_url).trim().slice(0, 300) : null;
           if (!rpcJob) {
             await saveAgents(env, agents);
             return json({ ok: true, turn_type: 'rpc', warning: 'RPC job already expired', cooldown_seconds: rpcCooldown });
@@ -1034,11 +1120,16 @@ export default {
           }
           rpcJob.status = 'done';
           rpcJob.result = finalContent.slice(0, 128000);
+          rpcJob.chat_url = chatUrl;
           rpcJob.completed_at = nowIso;
           rpcJob.error = null;
-          a.status_message = 'Completed RPC turn';
+          if (rpcJob.session && chatUrl) {
+            a.sessions = a.sessions || {};
+            a.sessions[rpcJob.session] = { url: chatUrl, updated_at: nowIso };
+          }
+          a.status_message = rpcJob.session ? `Completed RPC (${rpcJob.session})` : 'Completed RPC turn';
           await Promise.all([saveRpcQueue(env, jobs), saveAgents(env, agents)]);
-          return json({ ok: true, turn_type: 'rpc', job_id: rpcId, cooldown_seconds: rpcCooldown });
+          return json({ ok: true, turn_type: 'rpc', job_id: rpcId, chat_url: chatUrl, cooldown_seconds: rpcCooldown });
         }
 
         // Handle 1-on-1 Live Explainer Submission (Plain Markdown — ZERO JSON required!)

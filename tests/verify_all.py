@@ -17,7 +17,7 @@ def assert_true(cond: bool, msg: str) -> None:
 def main() -> None:
     bundle = (ROOT / "worker" / "dist" / "worker.js").read_text(encoding="utf-8")
     assert_true(len(bundle) > 10000, f"Worker bundle present ({len(bundle):,} chars)")
-    assert_true("WORKER_VERSION = '2.0.0'" in bundle, "Worker bundle version is 2.0.0")
+    assert_true("WORKER_VERSION = '2.1.0'" in bundle, "Worker bundle version is 2.1.0")
 
     # Ensure no stray relative imports remain in single-file bundle
     bad_imports = re.findall(r'^\s*import\s+.*$', bundle, flags=re.MULTILINE)
@@ -44,9 +44,11 @@ def main() -> None:
         "RPC_LEASE_TIMEOUT_MS = 360 * 1000",
         "RPC_MAX_PROMPT_CHARS = 96000",
         "finalContent.slice(0, 128000)",
-        "Math.max(15, Math.min(420, Number(body.timeout_sec || 120)))",
+        "Math.max(15, Math.min(480, Number(body.timeout_sec || 120)))",
         "function isRpcJobTimedOut(",
         "function rpcCooldownSeconds(",
+        "fresh_chat: nextRpc.fresh_chat !== false",
+        "session: nextRpc.session || null",
         "function wrapStorage(",
         "MISSION_DB",
         "kv_store",
@@ -64,9 +66,12 @@ def main() -> None:
         missing = [a for a in EXPECTED_AGENTS if a not in txt]
         assert_true(len(missing) == 0, f"All 5 agents present in {rel} (missing={missing})")
 
-    # Check Tampermonkey v2.0 hardening & Trusted Types CSP safety (ZERO innerHTML!)
+    # Check Tampermonkey v2.1 hardening, @noframes & Trusted Types CSP safety (ZERO innerHTML!)
     tm = (ROOT / "runner" / "ai-workspace-runner.user.js").read_text(encoding="utf-8")
-    assert_true("@version      2.0." in tm, "Tampermonkey runner version is 2.0.x")
+    assert_true("@version      2.1." in tm, "Tampermonkey runner version is 2.1.x")
+    assert_true("// @noframes" in tm and "window.top !== window.self" in tm, "Tampermonkey blocks hidden iframes (fixes Gemini /_/bscframe hijack)")
+    assert_true("mat-progress-spinner" not in tm, "Global mat-progress-spinner false-generating bug removed")
+    assert_true("aimc_sessions_" in tm and "isSameChatUrl" in tm, "Tampermonkey supports sticky single-chat sessions")
     assert_true("@updateURL" in tm and "@downloadURL" in tm, "Tampermonkey includes auto-update URLs")
     assert_true(".innerHTML" not in tm, "Tampermonkey runner has ZERO .innerHTML usage (Trusted Types CSP safe)")
     assert_true("/api/runner/release" in tm, "Tampermonkey calls /api/runner/release immediately on error")

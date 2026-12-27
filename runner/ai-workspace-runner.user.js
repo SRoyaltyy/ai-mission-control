@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Mission Control — 5-Agent Workspace Runner
 // @namespace    https://sroyaltyy.github.io/ai-mission-control/
-// @version      2.0.4
+// @version      2.1.0
 // @updateURL    https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @downloadURL  https://raw.githubusercontent.com/SRoyaltyy/ai-mission-control/main/runner/ai-workspace-runner.user.js
 // @description  Connects Venice AI, ChatGPT, Kimi, Google Gemini, and Grok web tabs into one live WhatsApp-style collaborative workspace backed by your Cloudflare Worker.
@@ -15,6 +15,7 @@
 // @match        https://gemini.google.com/*
 // @match        https://grok.com/*
 // @match        https://x.com/i/grok*
+// @noframes
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -26,7 +27,11 @@
 (function () {
   'use strict';
 
-  const RUNNER_VERSION = '2.0.4';
+  // CRITICAL: Never execute inside hidden iframes (fixes Gemini /_/bscframe stealing jobs & sending dom_ok=false!)
+  if (window.top !== window.self) return;
+  if (location.hostname.toLowerCase().includes('gemini.google.com') && location.pathname.startsWith('/_/')) return;
+
+  const RUNNER_VERSION = '2.1.0';
   const PAGE_BOOT_AT = Date.now();
 
   const ADAPTERS = {
@@ -106,13 +111,13 @@
       stop: [
         'button[aria-label*="Stop" i]',
         'button[mattooltip*="Stop" i]',
-        'mat-progress-spinner',
+        'button.stop-button',
+        '.stop-icon',
         '.response-streaming',
       ],
       reply: [
-        'model-response .markdown',
-        'message-content .markdown',
         'model-response',
+        'message-content .markdown',
       ],
     },
     grok: {
@@ -165,6 +170,31 @@
   const K_RUN = `aimc_running_${AGENT_ID}`;
   const K_OVR = `aimc_overrides_${AGENT_ID}`;
   const K_PENDING = `aimc_pending_turn_${AGENT_ID}`;
+  const K_SESSIONS = `aimc_sessions_${AGENT_ID}`;
+
+  function getSessionsMap() {
+    try { return JSON.parse(GM_getValue(K_SESSIONS, '{}') || '{}'); } catch (_) { return {}; }
+  }
+
+  function saveSessionUrl(sessionName, urlStr) {
+    if (!sessionName || !urlStr) return;
+    // Only pin real Gemini conversation URLs (/app/<id> or /gem/<id>/<chat>) rather than bare /app landing page
+    if (AGENT_ID === 'gemini' && !/\/app\/[A-Za-z0-9_-]{6,}/.test(urlStr)) return;
+    const map = getSessionsMap();
+    map[sessionName] = { url: urlStr, updated_at: Date.now() };
+    GM_setValue(K_SESSIONS, JSON.stringify(map));
+  }
+
+  function isSameChatUrl(currentUrl, targetUrl) {
+    if (!currentUrl || !targetUrl) return false;
+    try {
+      const a = new URL(currentUrl);
+      const b = new URL(targetUrl);
+      return a.origin === b.origin && a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '');
+    } catch (_) {
+      return currentUrl.split('?')[0] === targetUrl.split('?')[0];
+    }
+  }
 
   let busy = false;
   let nextPollAt = 0;
@@ -233,11 +263,19 @@
   // Extract clean assistant text + pure <pre><code> JSON blocks (stripping Copy buttons & collapsed Thinking panels!)
   function extractCleanReply(el) {
     if (!el) return { cleanText: '', codeBlocks: [] };
+    // For Gemini <model-response>, target the final answer container (<message-content>) and never grab <model-thoughts>!
+    let targetEl = el;
+    if (AGENT_ID === 'gemini' && el.tagName && el.tagName.toUpperCase() === 'MODEL-RESPONSE') {
+      const msgContent = el.querySelector('message-content .markdown, message-content, .model-response-text .markdown, .model-response-text');
+      if (msgContent) targetEl = msgContent;
+    }
+
     const codeBlocks = [];
     try {
-      const codes = el.querySelectorAll('pre code, pre');
+      const codes = targetEl.querySelectorAll('pre code, pre');
       const seen = new Set();
       for (const c of codes) {
+        if (c.closest && c.closest('model-thoughts, .thoughts-container, [class*="thought" i]')) continue;
         const t = (c.innerText || c.textContent || '').trim();
         if (t && t.includes('{') && t.includes('}') && !seen.has(t)) {
           seen.add(t);
@@ -248,15 +286,15 @@
 
     let cleanText = '';
     try {
-      const clone = el.cloneNode(true);
+      const clone = targetEl.cloneNode(true);
       const noise = clone.querySelectorAll(
-        'button, svg, [role="button"], [aria-hidden="true"], [class*="think" i], [class*="reason" i], [class*="thought" i], [class*="copy" i], [class*="toolbar" i], [class*="action-bar" i], [class*="citation" i]'
+        'model-thoughts, .thoughts-container, button, svg, [role="button"], [aria-hidden="true"], [class*="think" i], [class*="reason" i], [class*="thought" i], [class*="copy" i], [class*="toolbar" i], [class*="action-bar" i], [class*="citation" i]'
       );
       noise.forEach((n) => n.remove());
       cleanText = domToMarkdown(clone).replace(/\n{3,}/g, '\n\n').trim();
     } catch (_) {}
 
-    const rawFallback = (el.innerText || el.textContent || '').trim();
+    const rawFallback = (targetEl.innerText || targetEl.textContent || '').trim();
     if (!cleanText || (cleanText.length < 30 && rawFallback.length > cleanText.length)) {
       cleanText = rawFallback;
     }
@@ -288,6 +326,12 @@
       return true;
     }
     return false;
+  }
+
+  function isTransientErrorReply(text) {
+    const s = String(text || '').trim().toLowerCase();
+    if (!s || s.length > 220 || s.includes('{')) return false;
+    return /i encountered an error doing what you asked|something went wrong\.? please try again|unable to process your request|there was an error generating a response|an error occurred\.? please try again/.test(s);
   }
 
   function detectBlockOrAuth() {
@@ -374,7 +418,7 @@
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     } else {
-      // Clear cleanly and insert text via execCommand + fallback so React/Angular/ProseMirror/Lexical all register it
+      // Clear cleanly and insert text via real ClipboardEvent paste (fixes Quill/Angular multi-line Send button!), then execCommand fallback
       try {
         const sel = window.getSelection();
         const range = document.createRange();
@@ -385,22 +429,42 @@
       } catch (_) {
         el.textContent = '';
       }
+      let pasted = false;
       try {
-        document.execCommand('insertText', false, text);
-      } catch (_) {
-        el.textContent = text;
+        const dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        const pasteEvt = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+        el.dispatchEvent(pasteEvt);
+        await sleep(150);
+        if ((el.innerText || '').trim().length >= Math.min(20, text.length)) pasted = true;
+      } catch (_) {}
+      if (!pasted) {
+        try {
+          document.execCommand('insertText', false, text);
+        } catch (_) {
+          el.textContent = text;
+        }
       }
       if (!el.innerText || el.innerText.trim().length < Math.min(20, text.length)) {
         el.textContent = text;
       }
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: text.slice(0, 128) }));
     }
   }
 
   async function triggerSend(inputEl) {
-    await sleep(500 + Math.random() * 400);
-    const sendBtn = queryFirst('send');
-    if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
+    // Wait up to 2.5s for reactive Angular/React Send button to activate after paste
+    const deadline = Date.now() + 2500;
+    let sendBtn = null;
+    while (Date.now() < deadline) {
+      const candidate = queryFirst('send');
+      if (candidate && !candidate.disabled && candidate.getAttribute('aria-disabled') !== 'true') {
+        sendBtn = candidate;
+        break;
+      }
+      await sleep(200);
+    }
+    if (sendBtn) {
       sendBtn.click();
       return true;
     }
@@ -477,13 +541,15 @@
       const hasJson = !isExplainer && (curBlocks.length > 0 || hasBalancedJsonObject(curText));
 
       if (isNewReply) {
-        if (!generating && curText === lastText) {
+        if (curText === lastText) {
           if (!stableSince) stableSince = Date.now();
           const stableMs = Date.now() - stableSince;
-          // Explainer mode: snappy 4s stability (no JSON wait); DAG mode: 5s for JSON or 12s for prose
-          const ready = isExplainer
-            ? (elapsed >= 6000 && stableMs >= 4000)
-            : ((hasJson && stableMs >= 5000) || (elapsed >= 25000 && stableMs >= 12000));
+          // Primary ready check when Stop button is gone; plus 25s stale-spinner escape if complete JSON stopped growing!
+          const ready = !generating
+            ? (isExplainer
+              ? (elapsed >= 6000 && stableMs >= 4000)
+              : ((hasJson && stableMs >= 4500) || (elapsed >= 22000 && stableMs >= 10000)))
+            : (hasJson && stableMs >= 25000);
           if (ready) {
             return { rawReply: curText, codeBlocks: curBlocks };
           }
@@ -498,7 +564,7 @@
     if (lastText && lastText !== prevText && !isThinkingStub(lastText, isExplainer ? 20 : 40)) {
       return { rawReply: lastText, codeBlocks: lastBlocks };
     }
-    throw new Error('Timed out (8m) waiting for assistant reply.');
+    throw new Error(`Timed out (${Math.round(timeoutMs / 1000)}s) waiting for assistant reply.`);
   }
 
   async function sendHeartbeat(status, message) {
@@ -545,6 +611,21 @@
     setHudStatus(`Running ${turn.task_id}...`);
     await sendHeartbeat('working', `Working on ${turn.task_id}`);
 
+    // Sticky Single-Chat Session Mode: if continuing a named session (fresh_chat === false),
+    // stay right in the current chat with ZERO reloads (or hop back ONLY if another job moved tabs!).
+    if (turn.session && !turn.fresh_chat && !sessionStorage.getItem('aimc_session_nav_done')) {
+      const savedMap = getSessionsMap();
+      const targetUrl = turn.session_url || (savedMap[turn.session] && savedMap[turn.session].url) || '';
+      if (targetUrl && !isSameChatUrl(location.href, targetUrl)) {
+        GM_setValue(K_PENDING, JSON.stringify({ ...turn, saved_at: Date.now() }));
+        sessionStorage.setItem('aimc_session_nav_done', '1');
+        setHudStatus(`Returning to ${turn.session} chat...`);
+        location.href = targetUrl;
+        return;
+      }
+    }
+    sessionStorage.removeItem('aimc_session_nav_done');
+
     // Fresh chat rotation before sending (only when requested AND chat has existing replies)
     if (turn.fresh_chat && countReplies() > 0 && !sessionStorage.getItem('aimc_fresh_done')) {
       GM_setValue(K_PENDING, JSON.stringify({ ...turn, saved_at: Date.now() }));
@@ -580,7 +661,23 @@
       await setInputValue(inputEl, turn.prompt);
       await triggerSend(inputEl);
 
-      const { rawReply, codeBlocks } = await waitForReply(inputEl, prevCount, prevText, promptSig, turn.task_id, turn.turn_type || 'execute');
+      // Sync wait timeout with Worker's job timeout so browser never hangs past lease expiry
+      const waitTimeoutMs = turn.timeout_sec
+        ? Math.min(7 * 60 * 1000, Math.max(90 * 1000, Number(turn.timeout_sec) * 1000))
+        : 6 * 60 * 1000;
+      const { rawReply, codeBlocks } = await waitForReply(inputEl, prevCount, prevText, promptSig, turn.task_id, turn.turn_type || 'execute', waitTimeoutMs);
+      if (isTransientErrorReply(rawReply)) {
+        throw new Error(`Transient UI error reply: ${rawReply.slice(0, 120)}`);
+      }
+
+      // Wait briefly if Gemini is still pushing /app/<chat_id> into location.href after first reply
+      if (turn.session && AGENT_ID === 'gemini' && !/\/app\/[A-Za-z0-9_-]{6,}/.test(location.href)) {
+        await sleep(1200);
+      }
+      if (turn.session) {
+        saveSessionUrl(turn.session, location.href);
+      }
+
       setHudStatus(`Submitting ${turn.task_id}...`);
       const res = await workerFetch('POST', '/api/runner/submit', {
         agent: AGENT_ID,
@@ -588,6 +685,7 @@
         task_id: turn.task_id,
         raw_response: rawReply,
         code_blocks: codeBlocks,
+        chat_url: location.href.slice(0, 300),
       });
 
       const waitSec = Number(res.cooldown_seconds || turn.cooldown_seconds || 60);
