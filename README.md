@@ -74,3 +74,7 @@ If you edit any module inside `worker/src/`, regenerate `worker/dist/worker.js` 
 ```bash
 python scripts/bundle_worker.py
 ```
+
+## Required living project documentation
+
+Read and follow [PROJECT_MAP.md](PROJECT_MAP.md) for every substantive change. Keep the project's factual inventory, human-readable WHAT/WHY, dependencies, validation, artifact copies and dated commit history current. This is part of the owner's definition of done; do not publish or claim verified progress without evidence.
